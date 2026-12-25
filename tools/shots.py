@@ -49,10 +49,19 @@ def tap(text, wait=1.5, tries=5, last=False):
     print('НЕ НАЙДЕНО:', text, [t for t, _ in nodes()][:40], flush=True)
     return False
 
+def press(text, wait=1.5):
+    """Кнопка на неподвижном экране: здесь разметка читается обычным способом."""
+    adb('shell', 'uiautomator', 'dump', '/sdcard/u.xml')
+    x = adb('shell', 'cat', '/sdcard/u.xml')
+    m = [t for t in re.finditer(r'text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x) if t[1].lower() == text.lower()]
+    if not m: print('НЕ НАЙДЕНО (разметка):', text, flush=True); return
+    a, b, c, d = map(int, m[-1].groups()[1:])
+    adb('shell', 'input', 'tap', str((a + c) // 2), str((b + d) // 2)); time.sleep(wait)
+
 def tab(i, wait=2): adb('shell', 'input', 'tap', str(int(1080 * (i + 0.5) / 6)), '1716'); time.sleep(wait)
 def back(): adb('shell', 'input', 'keyevent', '4'); time.sleep(1.2)
 
-def swipe(): adb('shell', 'input', 'swipe', '500', '1700', '500', '700', '400'); time.sleep(1)
+def swipe(): adb('shell', 'input', 'swipe', '540', '1450', '540', '600', '500'); time.sleep(1)
 
 xml = '''<?xml version='1.0' encoding='utf-8' standalone='yes' ?><map><string name="radio">NETWORK</string><string name="host">10.0.2.2:14500</string><int name="band2" value="0" /><int name="opt_ALARM" value="1" /></map>'''
 print(adb('install', '-r', 'app/build/outputs/apk/debug/app-debug.apk'))
@@ -66,11 +75,11 @@ shot('01_start')
 tap('Весь диапазон'); shot('02_bands'); swipe(); tap('Свой диапазон', 2); shot('02_custom')
 adb('shell', 'input', 'text', '432'); adb('shell', 'input', 'keyevent', '61'); time.sleep(0.7)  # Tab во второе поле
 adb('shell', 'input', 'text', '452'); time.sleep(0.7); shot('02_filled')
-tap('Сканировать', 2, last=True); shot('03_a'); tap('Старт', 2); shot('03_b'); tap('Подключить', 6, last=True); shot('03_scanning')
+press('Сканировать', 2); shot('03_a'); press('Старт', 2); shot('03_b'); press('Подключить', 6); shot('03_scanning')
 for _ in range(20):
     if any('завершено' in t for t, _ in nodes()): break
     time.sleep(4)
-shot('04_done'); tap('списку'); shot('05_list'); swipe(); shot('06_list2')
+shot('04_done'); back(); time.sleep(1); shot('05_list'); swipe(); shot('06_list2')
 tap('433.9', 9); shot('07_receiver'); swipe(); shot('08_receiver2')
 tab(3, 5); shot('09_decoder'); tap('HEX'); shot('10_hex')
 tab(2, 3); shot('11_params'); tap('Сигнал', 3, last=False); shot('12_signal'); tap('Статистика'); shot('13_stats')
@@ -80,7 +89,7 @@ tab(5); shot('17_more'); tap('Настройки'); shot('18_settings')
 for i in range(3): swipe(); shot(f'19_settings{i}')
 back(); tap('История'); shot('20_history'); tap('сигналов'); shot('21_past'); back(); back()
 tap('приложении'); shot('22_about'); back()
-tap('Приёмник', 2); shot('23_radios'); tap('800', 3); shot('24_radio_set'); tab(0); shot('25_tinysa')
+adb('shell', 'input', 'tap', '400', '440'); time.sleep(2); shot('23_radios'); press('x') if False else tap('до 800', 3); shot('24_radio_set'); tab(0); shot('25_tinysa')
 log = adb('logcat', '-d', '-v', 'brief', 'AndroidRuntime:E', '*:S')
 open(f'{OUT}/crash.txt', 'w').write(log)
 print('СБОИ:', log[-3000:])
