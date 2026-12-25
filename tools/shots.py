@@ -15,8 +15,11 @@ def shot(n):
 def nodes():
     """Строки текста с экрана: [(текст, [(слово, рамка), …])]. uiautomator не годится: живой водопад не даёт ему дождаться покоя."""
     open('now.png', 'wb').write(adb('exec-out', 'screencap', '-p', raw=True))
-    subprocess.run('convert now.png -colorspace Gray -negate -resize 150% now2.png', shell=True)
-    t = subprocess.run('tesseract now2.png - -l rus+eng --psm 11 tsv', shell=True, capture_output=True, text=True).stdout
+    env = {k: v for k, v in os.environ.items() if k not in ('LD_LIBRARY_PATH', 'TESSDATA_PREFIX')}
+    a = subprocess.run('convert now.png -colorspace Gray -negate -resize 150% now2.png', shell=True, capture_output=True, text=True, env=env)
+    r = subprocess.run('tesseract now2.png out -l rus+eng --psm 11 tsv', shell=True, capture_output=True, text=True, env=env)
+    t = open('out.tsv', encoding='utf8').read() if os.path.exists('out.tsv') else ''
+    if len(t) < 200: print('распознавание:', a.returncode, a.stderr[-300:], r.returncode, r.stderr[-300:], len(t), flush=True)
     lines = {}
     for r in t.splitlines()[1:]:
         c = r.split('\t')

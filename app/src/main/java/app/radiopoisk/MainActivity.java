@@ -181,7 +181,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
             t.addView(icons[i] = new Glyph(this, glyphs[i], Ui.MUTED), new LinearLayout.LayoutParams(Ui.dp(this, 24), Ui.dp(this, 24)));
             names[i] = Ui.text(this, titles[i], 11, Ui.MUTED);
             names[i].setMaxLines(1);
-            t.addView(names[i]);
+            names[i].setGravity(Gravity.CENTER);
+            t.addView(names[i], new LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
             t.setOnClickListener(v -> show(k));
             n.addView(t, new LinearLayout.LayoutParams(0, Ui.MATCH, 1));
         }
