@@ -3,465 +3,377 @@ package app.radiopoisk;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.text.InputType;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ListView;
-import android.widget.ProgressBar;
-import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import app.radiopoisk.core.Analyzer;
 import app.radiopoisk.core.Band;
+import app.radiopoisk.core.Config;
 import app.radiopoisk.core.Demod;
 import app.radiopoisk.core.Engine;
 import app.radiopoisk.core.Frame;
+import app.radiopoisk.core.Opt;
+import app.radiopoisk.core.Radio;
+import app.radiopoisk.core.Replay;
+import app.radiopoisk.core.Runner;
+import app.radiopoisk.core.SaEngine;
 import app.radiopoisk.core.Signal;
 import app.radiopoisk.core.SignalStore;
 import app.radiopoisk.core.ToneTest;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.BufferedOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
+/** Общее состояние, подключение приёмника и нижнее меню. Экраны лежат в отдельных классах. */
 public final class MainActivity extends Activity implements Engine.Listener {
     private static final int DRIVER = 1234, PORT = 14423;
-    private static final String DRIVER_PACKAGE = "marto.rtl_tcp_andro", BASE_KEY = "baseline";
+    static final int SCAN = 0, RECEIVE = 1, ANALYZE = 2, DECODE = 3, RECORD = 4, MORE = 5;
 
-    private SharedPreferences prefs;
-    private final SignalStore store = new SignalStore();
-    private Engine engine;
-    private Sound sound;
-    private boolean connected;
-    private Band band = Band.PRESETS[0];
+    SharedPreferences prefs;
+    final Config cfg = new Config();
+    final SignalStore store = new SignalStore();
+    Sound sound;
+    Runner runner;
+    boolean connected, replaying;
+    String statusText = "Не подключено";
+    Radio radio = Radio.RTL;
+    List<Band> bands;
+    Band band;
+    int sweeps;
+    String doneText = "";
+    long session;
 
-    private View scanScreen, signalScreen;
-    // сканер
-    private TextView status, connect, bandButton, summary;
-    private GraphView overview;
-    private List<Signal> rows = new ArrayList<>();
-    private final List<Object> items = new ArrayList<>(); // заголовки групп и сигналы
-    private String doneText = "";
-    private Rows adapter;
-    private int sweeps;
-    private volatile long signalsAt;
-    // сигнал
-    private double freq;
-    private Demod.Mode mode = Demod.Mode.NFM;
-    private boolean auto = true;
-    private double width;
-    private TextView title, kind, now, levelText, levelHint, testButton, log;
-    private final TextView[] modeButtons = new TextView[4], soundButtons = new TextView[3];
-    private ProgressBar levelBar;
-    private GraphView zoom;
-    private float best = -200;
-    private volatile long levelAt;
-    private final StringBuilder logText = new StringBuilder();
+    double freq, width;
+    boolean auto = true;
+    Demod.Mode mode = Demod.Mode.NFM;
+    Frame report;
+    Demod.Mode reportMode;
+    final List<Frame> frames = new ArrayList<>();
+    final List<String> frameTimes = new ArrayList<>();
+    final Set<String> favorites = new HashSet<>();
+
+    private final Screen[] screens = new Screen[6];
+    private final Glyph[] icons = new Glyph[6];
+    private final TextView[] names = new TextView[6];
+    private final LinearLayout[] tabs = new LinearLayout[6];
+    int tab;
+    ScanScreen scan;
+    ReceiveScreen receive;
+    AnalyzeScreen analyze;
+    DecodeScreen decode;
+    RecordScreen record;
+    MoreScreen more;
+
+    private volatile long signalsAt, levelAt, scatterAt, alarmAt;
+
+    /** Экран: верхняя полоса с состоянием и содержимое. */
+    abstract static class Screen {
+        final MainActivity a;
+        final LinearLayout view;
+        TextView state, connect;
+
+        Screen(MainActivity a) {
+            this.a = a;
+            view = Ui.column(a);
+            int p = Ui.dp(a, 12);
+            view.setPadding(p, Ui.dp(a, 8), p, 0);
+        }
+
+        /** button: показывать ли «Старт/Стоп». */
+        void header(int icon, String title, boolean button) {
+            LinearLayout h = new LinearLayout(a);
+            h.setGravity(Gravity.CENTER_VERTICAL);
+            h.addView(new Glyph(a, icon, Ui.CYAN), new LinearLayout.LayoutParams(Ui.dp(a, 34), Ui.dp(a, 34)));
+            LinearLayout t = Ui.column(a);
+            TextView n = Ui.text(a, title, 18, Ui.INK);
+            n.setTypeface(null, android.graphics.Typeface.BOLD);
+            t.addView(n);
+            state = Ui.text(a, "", 13, Ui.MUTED);
+            state.setMaxLines(2);
+            t.addView(state);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, Ui.WRAP, 1);
+            p.leftMargin = Ui.dp(a, 10);
+            h.addView(t, p);
+            if (button) {
+                connect = Ui.chip(a, "Старт", v -> a.toggle());
+                h.addView(connect, new LinearLayout.LayoutParams(Ui.dp(a, 84), Ui.WRAP));
+            }
+            Ui.add(view, h, 0, 0);
+        }
+
+        void state() {
+            if (state != null) {
+                state.setText("● " + a.statusText);
+                state.setTextColor(a.connected ? Ui.GREEN : Ui.MUTED);
+            }
+            if (connect != null) {
+                connect.setText(a.runner == null ? "Старт" : "Стоп");
+                Ui.select(connect, a.runner == null);
+            }
+        }
+
+        void shown() { }
+        boolean back() { return false; }
+    }
+
+    static File records(Context c) { File d = new File(c.getFilesDir(), "iq"); d.mkdirs(); return d; }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences("radiopoisk", MODE_PRIVATE);
-        store.load(prefs.getString(BASE_KEY, ""));
-        int saved = prefs.getInt("band", 0);
-        if (saved >= 0 && saved < Band.PRESETS.length) band = Band.PRESETS[saved];
+        loadSettings();
+        favorites.addAll(prefs.getStringSet("favorites", new HashSet<>()));
         sound = new Sound();
-        FrameLayout root = new FrameLayout(this);
+        sound.volume = prefs.getInt("volume", 70) / 100f;
+        screens[SCAN] = scan = new ScanScreen(this);
+        screens[RECEIVE] = receive = new ReceiveScreen(this);
+        screens[ANALYZE] = analyze = new AnalyzeScreen(this);
+        screens[DECODE] = decode = new DecodeScreen(this);
+        screens[RECORD] = record = new RecordScreen(this);
+        screens[MORE] = more = new MoreScreen(this);
+        LinearLayout root = Ui.column(this);
         root.setBackgroundColor(Ui.BG);
-        root.addView(scanScreen = buildScan());
-        root.addView(signalScreen = buildSignal());
-        signalScreen.setVisibility(View.GONE);
+        FrameLayout pages = new FrameLayout(this);
+        for (Screen s : screens) pages.addView(s.view);
+        root.addView(pages, new LinearLayout.LayoutParams(Ui.MATCH, 0, 1));
+        root.addView(navigation(), new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 60)));
         setContentView(root);
-        refresh();
+        apply();
+        show(SCAN);
     }
 
-    // ---------- экран сканера ----------
-
-    private View buildScan() {
-        LinearLayout c = page();
-        status = Ui.text(this, "Подключите донгл кабелем OTG и нажмите «Старт»", 14, Ui.MUTED);
-        Ui.add(c, status, 0, 0);
-        bandButton = Ui.button(this, band.name, v -> chooseBand());
-        connect = Ui.button(this, "Старт", v -> { if (engine == null) startDriver(); else disconnect(); });
-        Ui.select(connect, true);
-        LinearLayout top = new LinearLayout(this);
-        top.addView(bandButton, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Ui.dp(this, 96), ViewGroup.LayoutParams.MATCH_PARENT);
-        p.leftMargin = Ui.dp(this, 8);
-        top.addView(connect, p);
-        Ui.add(c, top, 0, 8);
-        overview = new GraphView(this, false);
-        overview.onTap(x -> open(Math.rint(Engine.overviewFreq(band, x) / 5000) * 5000, 12000));
-        Ui.add(c, overview, 130, 8);
-        Ui.add(c, Ui.row(this,
-            Ui.button(this, "Запомнить фон", v -> learn()),
-            Ui.button(this, "Частота", v -> askFrequency()),
-            Ui.button(this, "Ещё", v -> more())), 0, 8);
-        summary = Ui.text(this, "", 14, Ui.MUTED);
-        Ui.add(c, summary, 0, 10);
-        ListView list = new ListView(this);
-        list.setDivider(null);
-        list.setAdapter(adapter = new Rows());
-        list.setOnItemClickListener((a, v, i, id) -> { if (items.get(i) instanceof Signal) openSignal((Signal) items.get(i)); });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
-        lp.topMargin = Ui.dp(this, 6);
-        c.addView(list, lp);
-        bandLabels();
-        return c;
-    }
-
-    private LinearLayout page() {
-        LinearLayout c = Ui.column(this);
-        int p = Ui.dp(this, 12);
-        c.setPadding(p, p, p, p);
-        return c;
-    }
-
-    private final class Rows extends BaseAdapter {
-        @Override public int getCount() { return items.size(); }
-        @Override public Object getItem(int i) { return items.get(i); }
-        @Override public long getItemId(int i) { Object o = items.get(i); return o instanceof Signal ? ((Signal) o).id : -1 - o.hashCode() % 1000000L; }
-        @Override public int getViewTypeCount() { return 2; }
-        @Override public int getItemViewType(int i) { return items.get(i) instanceof Signal ? 0 : 1; }
-        @Override public boolean isEnabled(int i) { return items.get(i) instanceof Signal; }
-        @Override public boolean hasStableIds() { return true; }
-        @Override public View getView(int i, View old, ViewGroup parent) {
-            if (!(items.get(i) instanceof Signal)) {
-                TextView h = old != null ? (TextView) old : Ui.text(MainActivity.this, "", 15, Ui.ACCENT);
-                h.setPadding(Ui.dp(MainActivity.this, 4), Ui.dp(MainActivity.this, 16), 0, Ui.dp(MainActivity.this, 4));
-                h.setText((String) items.get(i));
-                return h;
-            }
-            LinearLayout c = (LinearLayout) old;
-            if (c == null) {
-                c = Ui.column(MainActivity.this);
-                int v = Ui.dp(MainActivity.this, 9);
-                c.setPadding(Ui.dp(MainActivity.this, 4), v, 0, v);
-                c.addView(Ui.text(MainActivity.this, "", 18, Ui.INK));
-                c.addView(Ui.text(MainActivity.this, "", 14, Ui.INK));
-                c.addView(Ui.text(MainActivity.this, "", 13, Ui.MUTED));
-            }
-            Signal s = (Signal) items.get(i);
-            boolean base = store.hasBaseline(), fresh = base && !s.known && !s.spur;
-            String mark = fresh ? "   НОВЫЙ" : base && s.louder() ? "   СИЛЬНЕЕ, ЧЕМ БЫЛ" : "";
-            TextView a = (TextView) c.getChildAt(0), k = (TextView) c.getChildAt(1), b = (TextView) c.getChildAt(2);
-            a.setText(mhz(s.freq) + " МГц" + mark);
-            a.setTextColor(fresh ? Ui.ALERT : !mark.isEmpty() ? Ui.WARN : s.spur ? Ui.MUTED : Ui.INK);
-            String when = s.lastSeen == 0 ? "сейчас не слышен" : ago(System.currentTimeMillis() - s.lastSeen);
-            k.setText(s.type());
-            String mod = s.kind == null ? "ещё не проверен" : s.kind == Analyzer.Kind.SILENT ? "при проверке молчал, тип по частоте"
-                : "Модуляция: " + s.mod + "\nКодировка: " + s.code;
-            b.setText("Диапазон: " + Band.range(s.freq) + "\n" + mod + "\nШирина " + width(s.bw)
-                + (s.lastSeen == 0 ? "" : String.format(Locale.US, " · +%.0f дБ над шумом", s.snr)) + " · " + when);
-            return c;
+    private View navigation() {
+        LinearLayout n = new LinearLayout(this);
+        n.setBackgroundColor(0xFF081120);
+        n.setPadding(Ui.dp(this, 3), Ui.dp(this, 4), Ui.dp(this, 3), Ui.dp(this, 4));
+        String[] titles = {"Сканер", "Приёмник", "Анализ", "Декодер", "Запись", "Ещё"};
+        int[] glyphs = {Glyph.SCAN, Glyph.RADIO, Glyph.BARS, Glyph.DECODE, Glyph.REC, Glyph.MORE};
+        for (int i = 0; i < 6; i++) {
+            final int k = i;
+            LinearLayout t = tabs[i] = Ui.column(this);
+            t.setGravity(Gravity.CENTER);
+            t.addView(icons[i] = new Glyph(this, glyphs[i], Ui.MUTED), new LinearLayout.LayoutParams(Ui.dp(this, 24), Ui.dp(this, 24)));
+            names[i] = Ui.text(this, titles[i], 11, Ui.MUTED);
+            names[i].setMaxLines(1);
+            t.addView(names[i]);
+            t.setOnClickListener(v -> show(k));
+            n.addView(t, new LinearLayout.LayoutParams(0, Ui.MATCH, 1));
         }
+        return n;
     }
 
-    private static String mhz(double f) { return String.format(Locale.US, "%.4f", f / 1e6); }
-    private static String width(double bw) {
-        return bw >= 1e6 ? String.format(Locale.US, "%.1f МГц", bw / 1e6) : String.format(Locale.US, "%.0f кГц", Math.max(1, bw / 1e3));
-    }
-    private static String ago(long ms) {
-        long s = ms / 1000;
-        return s < 5 ? "только что" : s < 60 ? s + " с назад" : s / 60 + " мин назад";
-    }
-
-    private void refresh() {
-        rows = store.snapshot();
-        boolean base = store.hasBaseline();
-        int fresh = 0;
-        items.clear();
-        String open = "";
-        int at = 0, n = 0;
-        for (Signal s : rows) {
-            boolean isNew = base && !s.known && !s.spur;
-            if (isNew) fresh++;
-            String g = isNew ? "НОВЫЕ: не было в фоне" : s.group().title;
-            if (!g.equals(open)) { open = g; at = items.size(); n = 0; items.add(g); }
-            n++;
-            items.set(at, g + " (" + n + ")");
-            items.add(s);
+    void show(int k) {
+        boolean leftScan = tab == SCAN, changed = k != tab;
+        tab = k;
+        int[] glyphs = {Glyph.SCAN, Glyph.RADIO, Glyph.BARS, Glyph.DECODE, Glyph.REC, Glyph.MORE};
+        for (int i = 0; i < 6; i++) {
+            screens[i].view.setVisibility(i == k ? View.VISIBLE : View.GONE);
+            icons[i].set(glyphs[i], i == k ? 0xFFFFFFFF : Ui.MUTED);
+            names[i].setTextColor(i == k ? 0xFFFFFFFF : Ui.MUTED);
+            tabs[i].setBackground(i == k ? Ui.box(this, 0xFF0F4C96, 0) : null);
         }
-        adapter.notifyDataSetChanged();
-        summary.setText(doneText + (rows.isEmpty() ? "Сигналов пока нет"
-            : store.hasBaseline() ? "Сигналов: " + rows.size() + ", новых: " + fresh
-            : "Сигналов: " + rows.size() + ". Фон ещё не запомнен"));
+        // Приёмник один: на экране сканера он ищет, на остальных слушает выбранную частоту
+        if (changed && runner != null && connected && !replaying) {
+            if (k == SCAN) { sweeps = 0; runner.scan(band); }
+            else if (leftScan && k != MORE && freq > 0) retune();
+        }
+        screens[k].state();
+        screens[k].shown();
     }
 
-    private void bandLabels() {
-        long[] r = band.ranges;
-        overview.labels(String.format(Locale.US, "%.1f", r[0] / 1e6), String.format(Locale.US, "%.1f МГц", r[r.length - 1] / 1e6));
+    void states() { for (Screen s : screens) s.state(); }
+
+    @Override public void onBackPressed() {
+        if (screens[tab].back()) return;
+        if (tab != SCAN) show(SCAN); else super.onBackPressed();
     }
 
-    private void chooseBand() {
-        String[] names = new String[Band.PRESETS.length + 1];
-        for (int i = 0; i < Band.PRESETS.length; i++) names[i] = Band.PRESETS[i].name;
-        names[names.length - 1] = "Свой диапазон…";
-        new AlertDialog.Builder(this).setTitle("Что сканировать").setItems(names, (d, i) -> {
-            if (i < Band.PRESETS.length) { prefs.edit().putInt("band", i).apply(); setBand(Band.PRESETS[i]); }
-            else customBand();
-        }).show();
+    // ---------- настройки ----------
+
+    private void loadSettings() {
+        for (Opt o : Opt.values()) if (prefs.contains("opt_" + o.name())) cfg.set(o, prefs.getInt("opt_" + o.name(), o.def));
+        if (!prefs.contains("opt_PPM") && prefs.contains("ppm")) cfg.set(Opt.PPM, prefs.getInt("ppm", 0)); // из версии 0.2
+        if (!prefs.contains("opt_GAIN") && prefs.contains("gain")) cfg.set(Opt.GAIN, prefs.getInt("gain", 297));
+        try { radio = Radio.valueOf(prefs.getString("radio", "RTL")); } catch (IllegalArgumentException e) { radio = Radio.RTL; }
+        bands = Band.forRadio(radio);
+        band = bands.get(Math.min(bands.size() - 1, Math.max(0, prefs.getInt("band2", radio == Radio.RTL ? 1 : 0))));
+        loadBaseline();
     }
 
-    private void setBand(Band b) {
+    void set(Opt o, int v) {
+        cfg.set(o, v);
+        prefs.edit().putInt("opt_" + o.name(), v).apply();
+        apply();
+        if (runner != null && !o.section.equals("Интерфейс") && !o.section.equals("Список") && o != Opt.GAIN && o != Opt.SQUELCH && o != Opt.STEP) runner.restart();
+    }
+
+    void profile(int p) {
+        cfg.profile(p);
+        SharedPreferences.Editor e = prefs.edit();
+        for (Opt o : Opt.values()) e.putInt("opt_" + o.name(), cfg.get(o));
+        e.apply();
+        apply();
+        if (runner != null) runner.restart();
+    }
+
+    /** Настройки, которые действуют на экран и звук сразу. */
+    private void apply() {
+        GraphView.palette = cfg.get(Opt.PALETTE);
+        GraphView.gridOn = cfg.on(Opt.SHOW_GRID);
+        sound.squelch = cfg.get(Opt.SQUELCH);
+        if (cfg.on(Opt.HOLD_SCREEN)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        scan.refresh();
+        receive.settings();
+    }
+
+    /** Уровни tinySA и донгла в разных единицах, поэтому фон у них раздельный. */
+    private String baseKey() { return radio.link == Radio.Link.TINYSA ? "baseline_sa" : "baseline2"; }
+
+    private void loadBaseline() {
+        store.clearAll();
+        String s = prefs.getString(baseKey(), "");
+        if (s.isEmpty() && radio.link != Radio.Link.TINYSA) store.load(prefs.getString("baseline", ""), (297 - prefs.getInt("gain", 297)) / 10f);
+        else store.load(s);
+    }
+
+    void saveBaseline() { prefs.edit().putString(baseKey(), store.save()).apply(); }
+
+    void setRadio(Radio r) {
+        disconnect();
+        radio = r;
+        bands = Band.forRadio(r);
+        prefs.edit().putString("radio", r.name()).apply();
+        loadBaseline();
+        setBand(0); // весь диапазон прибора
+        statusText = "Не подключено";
+        states();
+        toast(r.title + "\nДиапазон " + r.span());
+    }
+
+    void setBand(int i) { prefs.edit().putInt("band2", i).apply(); setBand(bands.get(i)); }
+
+    void setBand(Band b) {
         band = b;
-        bandButton.setText(b.name);
-        overview.reset();
-        bandLabels();
-        doneText = "";
-        refresh();
         sweeps = 0;
-        if (engine != null) engine.scan(b);
+        doneText = "";
+        session = System.currentTimeMillis();
+        scan.bandChanged();
+        if (runner != null && !replaying && tab == SCAN) runner.scan(b);
     }
 
-    private void customBand() {
-        EditText from = number("от, МГц"), to = number("до, МГц");
-        LinearLayout c = page();
-        c.addView(from);
-        c.addView(to);
-        new AlertDialog.Builder(this).setTitle("Свой диапазон, 24–1766 МГц").setView(c).setPositiveButton("Сканировать", (d, i) -> {
-            double a = parse(from), b = parse(to);
-            if (a < 24 || b > 1766 || b - a < 0.1) toast("Нужны числа от 24 до 1766, второе больше первого");
-            else setBand(new Band(String.format(Locale.US, "%.1f–%.1f МГц", a, b), a, b));
-        }).setNegativeButton("Отмена", null).show();
-    }
+    // ---------- частота ----------
 
-    private void askFrequency() {
-        EditText f = number("частота, МГц");
-        new AlertDialog.Builder(this).setTitle("Открыть частоту").setView(f).setPositiveButton("Открыть", (d, i) -> {
-            double v = parse(f);
-            if (v < 24.5 || v > 1766) toast("Донгл принимает от 24 до 1766 МГц");
-            else open(v * 1e6, 12000);
-        }).setNegativeButton("Отмена", null).show();
-    }
-
-    private EditText number(String hint) {
-        EditText e = new EditText(this);
-        e.setHint(hint);
-        e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        return e;
-    }
-
-    private static double parse(EditText e) {
-        try { return Double.parseDouble(e.getText().toString().replace(',', '.')); } catch (NumberFormatException x) { return -1; }
-    }
-
-    private void learn() {
-        if (engine != null && sweeps < 2) {
-            toast("Дождитесь хотя бы двух полных проходов, сейчас " + sweeps);
-            return;
-        }
-        if (rows.isEmpty()) { toast("Запоминать пока нечего"); return; }
-        new AlertDialog.Builder(this).setTitle("Запомнить фон?")
-            .setMessage("Все найденные сигналы станут обычными, а новые будут отмечаться. Делайте это в другом месте неподалёку, а не в проверяемой комнате: иначе жучок тоже попадёт в фон.")
-            .setPositiveButton("Запомнить", (d, i) -> {
-                int n = store.learn();
-                prefs.edit().putString(BASE_KEY, store.save()).apply();
-                refresh();
-                toast("Запомнено сигналов: " + n);
-            }).setNegativeButton("Отмена", null).show();
-    }
-
-    private void more() {
-        String[] items = {"Настройки приёма", "Очистить найденные", "Стереть фон", "Чего донгл не увидит"};
-        new AlertDialog.Builder(this).setItems(items, (d, i) -> {
-            if (i == 0) settings();
-            else if (i == 1) { store.clearFound(); refresh(); }
-            else if (i == 2) new AlertDialog.Builder(this).setMessage("Стереть запомненный фон и весь список?")
-                .setPositiveButton("Стереть", (x, k) -> { store.clearAll(); prefs.edit().remove(BASE_KEY).apply(); refresh(); })
-                .setNegativeButton("Отмена", null).show();
-            else new AlertDialog.Builder(this).setTitle("Чего донгл не увидит").setMessage(
-                "• Wi-Fi, Bluetooth и камеры на 2,4 и 5 ГГц\n• 3G, LTE и 5G выше 1766 МГц\n• диктофоны и устройства, которые сейчас молчат\n"
-                + "• передачу по проводам\n\nЕсли ничего не найдено, это не доказывает, что жучка нет.").setPositiveButton("Понятно", null).show();
-        }).show();
-    }
-
-    private void settings() {
-        LinearLayout c = page();
-        final int[] gains = {0, 90, 166, 207, 254, 297, 338, 386, 421, 496};
-        int now = prefs.getInt("gain", 297), at = 5;
-        for (int i = 0; i < gains.length; i++) if (gains[i] == now) at = i;
-        slider(c, gains.length - 1, at, v -> "Усиление: " + gains[v] / 10.0 + " дБ", v -> {
-            prefs.edit().putInt("gain", gains[v]).apply();
-            if (engine != null) engine.gain = gains[v];
-        });
-        slider(c, 12, prefs.getInt("threshold", 8) - 5, v -> "Порог поиска: " + (v + 5) + " дБ над шумом", v -> {
-            prefs.edit().putInt("threshold", v + 5).apply();
-            if (engine != null) engine.threshold = v + 5;
-        });
-        slider(c, 200, prefs.getInt("ppm", 0) + 100, v -> "Поправка частоты: " + (v - 100) + " ppm", v -> {
-            prefs.edit().putInt("ppm", v - 100).apply();
-            if (engine != null) engine.ppm = v - 100;
-        });
-        slider(c, 27, (prefs.getInt("settle", 130) - 30) / 10, v -> "Пауза после смены частоты: " + (v * 10 + 30) + " мс", v -> {
-            prefs.edit().putInt("settle", v * 10 + 30).apply();
-            if (engine != null) engine.settleMs = v * 10 + 30;
-        });
-        Ui.add(c, Ui.text(this, "После смены усиления запомните фон заново. Меньше пауза, быстрее проход; если сигналы появляются не на своих частотах, увеличьте её.", 13, Ui.MUTED), 0, 8);
-        new AlertDialog.Builder(this).setTitle("Настройки приёма").setView(c).setPositiveButton("Готово", null).show();
-    }
-
-    private interface Label { String of(int v); }
-    private interface Change { void to(int v); }
-
-    private void slider(LinearLayout c, int max, int value, Label label, Change change) {
-        TextView t = new TextView(this);
-        t.setText(label.of(value));
-        SeekBar s = new SeekBar(this);
-        s.setMax(max);
-        s.setProgress(value);
-        s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar b, int v, boolean user) { t.setText(label.of(v)); if (user) change.to(v); }
-            @Override public void onStartTrackingTouch(SeekBar b) { }
-            @Override public void onStopTrackingTouch(SeekBar b) { }
-        });
-        Ui.add(c, t, 0, 8);
-        Ui.add(c, s, 40, 0);
-    }
-
-    // ---------- экран сигнала ----------
-
-    private View buildSignal() {
-        LinearLayout c = page();
-        c.setBackgroundColor(Ui.BG);
-        LinearLayout head = new LinearLayout(this);
-        TextView back = Ui.button(this, "‹ Список", v -> closeSignal());
-        head.addView(back, new LinearLayout.LayoutParams(Ui.dp(this, 100), ViewGroup.LayoutParams.WRAP_CONTENT));
-        title = Ui.text(this, "", 22, Ui.INK);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        tp.leftMargin = Ui.dp(this, 12);
-        tp.topMargin = Ui.dp(this, 8);
-        head.addView(title, tp);
-        Ui.add(c, head, 0, 0);
-        kind = Ui.text(this, "", 14, Ui.MUTED);
-        Ui.add(c, kind, 0, 6);
-        now = Ui.text(this, "", 15, Ui.ACCENT);
-        Ui.add(c, now, 0, 6);
-        zoom = new GraphView(this, true);
-        zoom.onTap(x -> shift((x - 0.5) * 512 * Engine.FS / Engine.N));
-        Ui.add(c, zoom, 190, 8);
-        Ui.add(c, Ui.row(this,
-            Ui.button(this, "−12.5", v -> shift(-12500)), Ui.button(this, "−1", v -> shift(-1000)),
-            Ui.button(this, "+1", v -> shift(1000)), Ui.button(this, "+12.5", v -> shift(12500))), 0, 8);
-        levelText = Ui.text(this, "", 18, Ui.INK);
-        Ui.add(c, levelText, 0, 10);
-        levelBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        levelBar.setMax(90);
-        Ui.add(c, levelBar, 14, 2);
-        levelHint = Ui.text(this, "", 13, Ui.WARN);
-        Ui.add(c, levelHint, 0, 2);
-        String[] modes = {"Авто", "Узкая FM", "Шир. FM", "AM"}, sounds = {"Без звука", "Слушать", "Близость"};
-        final Demod.Mode[] mv = {Demod.Mode.NFM, Demod.Mode.WFM, Demod.Mode.AM};
-        for (int i = 0; i < 3; i++) {
-            final int k = i;
-            soundButtons[i] = Ui.button(this, sounds[i], v -> setSound(k));
-        }
-        for (int i = 0; i < 4; i++) {
-            final int k = i;
-            modeButtons[i] = Ui.button(this, modes[i], v -> { auto = k == 0; if (k > 0) mode = mv[k - 1]; retune(); });
-        }
-        Ui.add(c, Ui.row(this, modeButtons[0], modeButtons[1], modeButtons[2], modeButtons[3]), 0, 8);
-        Ui.add(c, Ui.row(this, soundButtons[0], soundButtons[1], soundButtons[2]), 0, 8);
-        slider(c, 91, 0, v -> v == 0 ? "Шумодав выключен" : "Шумодав: " + (v - 91) + " дБ", v -> sound.squelch = v == 0 ? -200 : v - 91);
-        testButton = Ui.button(this, "Слышит ли он комнату?", v -> askTest());
-        Ui.add(c, testButton, 0, 8);
-        Ui.add(c, Ui.text(this, "Расшифровка и раскадровка", 15, Ui.INK), 0, 14);
-        log = Ui.text(this, "", 14, Ui.MUTED);
-        log.setTextIsSelectable(true);
-        Ui.add(c, log, 0, 4);
-        ScrollView s = new ScrollView(this);
-        s.setBackgroundColor(Ui.BG);
-        s.setFillViewport(true);
-        s.addView(c);
-        setSound(Sound.LISTEN);
-        return s;
-    }
-
-    private void setSound(int k) {
-        sound.mode = k;
-        for (int i = 0; i < 3; i++) Ui.select(soundButtons[i], i == k);
-    }
-
-    private void openSignal(Signal s) {
-        open(s.freq, s.bw);
-        if (engine != null && connected) kind.setText(s.type() + "\nДиапазон: " + Band.range(s.freq) + " · ширина " + width(s.bw));
-    }
-
-    private void open(double hz, double bw) {
-        if (engine == null || !connected) { toast("Сначала подключите донгл"); return; }
+    void open(double hz, double bw, String why) {
+        if (runner == null || !connected || replaying) { toast("Сначала нажмите «Старт»"); return; }
+        if (!radio.covers(hz)) { toast(radio.title + " принимает " + radio.span()); return; }
         freq = hz;
         width = bw;
-        auto = true;
-        mode = Band.suggestMode(hz, bw);
-        kind.setText("Вероятно: " + Band.guess(hz, bw) + "\nДиапазон: " + Band.range(hz));
-        logText.setLength(0);
-        log.setText("Жду данные. Как только пройдёт посылка, здесь появятся её тип, кодировка и содержимое по полям.");
-        signalScreen.setVisibility(View.VISIBLE);
-        scanScreen.setVisibility(View.GONE);
+        int m = cfg.get(Opt.MODE);
+        auto = m == 0;
+        mode = m == 0 ? Band.suggestMode(hz, bw) : Demod.Mode.values()[m - 1];
+        receive.why(why);
+        tab = RECEIVE; // чтобы show не перестраивал приёмник второй раз
+        show(RECEIVE);
         retune();
     }
 
-    private void shift(double d) { freq = Math.rint((freq + d) / 500) * 500; retune(); }
-
-    private void retune() {
-        title.setText(mhz(freq) + " МГц");
-        zoom.reset();
-        double half = 256.0 * Engine.FS / Engine.N;
-        zoom.labels(mhz(freq - half), mhz(freq + half));
-        best = -200;
-        testButton.setText("Слышит ли он комнату?");
-        for (int i = 0; i < 4; i++) Ui.select(modeButtons[i], i == (auto ? 0 : mode.ordinal() + 1));
-        now.setText("Определяю, что передаётся…");
-        if (engine == null) return;
-        if (auto) engine.tuneAuto(freq, width); else engine.tune(freq, mode);
+    void retune() {
+        report = null;
+        frames.clear();
+        frameTimes.clear();
+        receive.tuned();
+        analyze.reset();
+        decode.refresh();
+        if (runner == null) return;
+        if (auto) runner.tuneAuto(freq, width); else runner.tune(freq, mode);
     }
 
-    private void closeSignal() {
-        signalScreen.setVisibility(View.GONE);
-        scanScreen.setVisibility(View.VISIBLE);
-        sweeps = 0;
-        if (engine != null) engine.scan(band);
-        refresh();
+    void shift(double d) {
+        if (freq == 0 || replaying) return;
+        double f = freq + d;
+        if (!radio.covers(f)) { toast("Граница прибора: " + radio.span()); return; }
+        freq = f;
+        retune();
     }
 
-    @Override public void onBackPressed() {
-        if (signalScreen.getVisibility() == View.VISIBLE) closeSignal(); else super.onBackPressed();
+    void setMode(int k) { // 0 авто, дальше по порядку режимов
+        auto = k == 0;
+        if (k > 0) mode = Demod.Mode.values()[k - 1];
+        if (freq > 0) retune(); else receive.tuned();
     }
 
-    private void askTest() {
-        if (engine == null) return;
-        new AlertDialog.Builder(this).setTitle("Проверка на микрофон")
-            .setMessage("Телефон 11 секунд будет прерывисто пищать и слушать, появляется ли писк на этой частоте. Отключите наушники и прибавьте громкость.\n\nТот, кто слушает жучок, тоже услышит писк.")
-            .setPositiveButton("Начать", (d, i) -> { if (engine != null) { engine.startTest(); testButton.setText("Проверяю…"); } })
-            .setNegativeButton("Отмена", null).show();
+    // ---------- подключение ----------
+
+    void toggle() { if (runner == null) connect(); else disconnect(); }
+
+    private void connect() {
+        if (radio.link == Radio.Link.DRIVER) driver();
+        else if (radio.link == Radio.Link.NETWORK) network();
+        else {
+            status0("Ищу tinySA…");
+            UsbSerial.open(this, (in, out, error) -> { if (error != null) status0(error); else tiny(in, out); });
+        }
     }
 
-    // ---------- драйвер ----------
+    private void status0(String s) { statusText = s; states(); }
 
-    private void startDriver() {
-        status.setText("Запускаю драйвер…");
+    private void tiny(InputStream in, OutputStream out) { start(new SaEngine(this, store, cfg, radio, band, in, out)); }
+
+    private void network() {
+        String host = prefs.getString("host", "");
+        EditText e = new EditText(this);
+        e.setHint("192.168.1.10:1234");
+        e.setText(host);
+        new AlertDialog.Builder(this).setTitle("Адрес rtl_tcp").setMessage("На компьютере с донглом запустите: rtl_tcp -a 0.0.0.0").setView(e)
+            .setPositiveButton("Подключить", (d, i) -> {
+                String[] p = e.getText().toString().trim().split(":");
+                int port = 1234;
+                try { if (p.length > 1) port = Integer.parseInt(p[1]); } catch (NumberFormatException x) { toast("Порт должен быть числом"); return; }
+                if (p[0].isEmpty()) return;
+                prefs.edit().putString("host", p[0] + ":" + port).apply();
+                start(new Engine(this, store, cfg, radio, band, p[0], port));
+            }).setNegativeButton("Отмена", null).show();
+    }
+
+    private void driver() {
+        status0("Запускаю драйвер…");
         Intent i = new Intent(Intent.ACTION_VIEW).setData(Uri.parse("iqsrc://-a 127.0.0.1 -p " + PORT + " -s " + Engine.FS + " -f 100000000"));
-        try {
-            startActivityForResult(i, DRIVER);
-        } catch (ActivityNotFoundException e) {
-            status.setText("Не установлен драйвер донгла");
+        try { startActivityForResult(i, DRIVER); }
+        catch (ActivityNotFoundException e) {
+            status0("Не установлен драйвер");
+            boolean play = radio == Radio.SDRPLAY;
             new AlertDialog.Builder(this).setTitle("Нужен драйвер")
-                .setMessage("Установите бесплатное приложение «SDR driver» (Martin Marinov) и снова нажмите «Старт».")
+                .setMessage(play ? "Установите приложение-драйвер SDRplay для Android и снова нажмите «Старт»."
+                    : "Установите бесплатное приложение «SDR driver» (Martin Marinov) и снова нажмите «Старт».")
                 .setPositiveButton("Открыть магазин", (d, k) -> {
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + DRIVER_PACKAGE))); }
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(play ? "market://search?q=SDRplay driver" : "market://details?id=marto.rtl_tcp_andro"))); }
                     catch (ActivityNotFoundException x) { toast("Магазин приложений не найден"); }
                 }).setNegativeButton("Позже", null).show();
         }
@@ -472,137 +384,275 @@ public final class MainActivity extends Activity implements Engine.Listener {
         if (request != DRIVER) return;
         if (result != RESULT_OK) {
             String why = data == null ? null : data.getStringExtra("detailed_exception_message");
-            status.setText("Донгл не запустился: " + (why == null ? "проверьте кабель OTG и разрешение на USB" : why));
+            status0("Приёмник не запустился: " + (why == null ? "проверьте кабель OTG и разрешение на USB" : why));
             return;
         }
-        if (engine != null) engine.close();
-        engine = new Engine(this, store, "127.0.0.1", PORT);
-        engine.gain = prefs.getInt("gain", 297);
-        engine.ppm = prefs.getInt("ppm", 0);
-        engine.threshold = prefs.getInt("threshold", 8);
-        engine.settleMs = prefs.getInt("settle", 130);
-        engine.scan(band);
-        sweeps = 0;
-        doneText = "";
-        connect.setText("Стоп");
-        status.setText("Подключаюсь к драйверу…");
-        new Thread(engine, "radio").start();
+        start(new Engine(this, store, cfg, radio, band, "127.0.0.1", PORT));
     }
 
-    private void disconnect() {
-        Engine e = engine;
-        engine = null;
+    private void start(Runner r) {
+        if (runner != null) disconnect();
+        runner = r;
+        replaying = false;
+        sweeps = 0;
+        doneText = "";
+        session = System.currentTimeMillis();
+        if (tab != SCAN && freq > 0) { if (auto) r.tuneAuto(freq, width); else r.tune(freq, mode); }
+        status0("Подключаюсь…");
+        worker = new Thread(r, "radio");
+        worker.start();
+    }
+
+    void replay(File f) {
+        disconnect();
+        Replay r = new Replay(this, cfg, f);
+        runner = r;
+        replaying = true;
+        freq = Replay.frequency(f.getName());
+        width = 0;
+        auto = true;
+        mode = Band.suggestMode(freq, 0);
+        receive.why("Запись " + f.getName());
+        receive.tuned();
+        analyze.reset();
+        frames.clear();
+        frameTimes.clear();
+        decode.refresh();
+        tab = RECEIVE;
+        show(RECEIVE);
+        worker = new Thread(r, "replay");
+        worker.start();
+    }
+
+    void disconnect() {
+        Runner r = runner;
+        runner = null;
         connected = false;
-        connect.setText("Старт");
-        status.setText("Остановлено");
-        if (e != null) new Thread(e::close).start();
+        replaying = false;
+        statusText = "Остановлено";
+        states();
+        if (r != null) new Thread(r::close).start();
     }
 
     @Override protected void onDestroy() {
-        Engine e = engine;
-        engine = null;
-        if (e != null) new Thread(e::close).start();
+        Runner r = runner;
+        runner = null;
+        if (r != null) new Thread(r::close).start();
         sound.mode = Sound.OFF;
         super.onDestroy();
     }
 
-    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+    // ---------- действия экранов ----------
+
+    boolean canListen() {
+        if (runner == null || !connected) { toast("Сначала нажмите «Старт»"); return false; }
+        if (freq == 0) { toast("Сначала выберите частоту"); return false; }
+        if (!runner.listens()) { toast("tinySA передаёт только уровень. Для этого нужен SDR-приёмник"); return false; }
+        return true;
+    }
+
+    void askTest() {
+        if (!canListen() || replaying) return;
+        new AlertDialog.Builder(this).setTitle("Проверка на микрофон")
+            .setMessage("Телефон 11 секунд будет прерывисто пищать и слушать, появляется ли писк на этой частоте. Отключите наушники и прибавьте громкость.\n\nТот, кто слушает жучок, тоже услышит писк.")
+            .setPositiveButton("Начать", (d, i) -> { if (runner != null) runner.startTest(); })
+            .setNegativeButton("Отмена", null).show();
+    }
+
+    File recording;
+
+    void startRecord() {
+        if (!canListen()) return;
+        if (replaying) { toast("Сейчас идёт воспроизведение"); return; }
+        File f = new File(records(this), String.format(Locale.US, "iq_%.4fM_256k_%s.cu8", freq / 1e6, new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())));
+        try {
+            runner.record(new BufferedOutputStream(new FileOutputStream(f), 1 << 16));
+            recording = f;
+        } catch (IOException e) { toast("Не удалось создать файл: " + e.getMessage()); }
+        record.shown();
+    }
+
+    void share(File f) {
+        Intent i = new Intent(Intent.ACTION_SEND).setType("application/octet-stream").putExtra(Intent.EXTRA_STREAM, FileShare.uri(f)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        i.setClipData(ClipData.newRawUri(f.getName(), FileShare.uri(f)));
+        startActivity(Intent.createChooser(i, "Отправить запись"));
+    }
+
+    void share(String text) { startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Отправить")); }
+
+    void copy(String text) {
+        ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Радиопоиск", text));
+        toast("Скопировано");
+    }
+
+    boolean favorite(double hz) { return favorites.contains(key(hz)); }
+
+    void star(double hz) {
+        String k = key(hz);
+        if (!favorites.remove(k)) favorites.add(k);
+        prefs.edit().putStringSet("favorites", new HashSet<>(favorites)).apply();
+        scan.refresh();
+        receive.tuned();
+    }
+
+    /** Округление до 1 кГц: та же станция при новом проходе может сместиться на десятки герц. */
+    private static String key(double hz) { return String.valueOf(Math.round(hz / 1000)); }
+
+    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+    static String mhz(double f) { return String.format(Locale.US, "%.4f", f / 1e6); }
+    static String width(double bw) {
+        return bw >= 1e6 ? String.format(Locale.US, "%.1f МГц", bw / 1e6) : String.format(Locale.US, "%.0f кГц", Math.max(1, bw / 1e3));
+    }
+
+    // ---------- история ----------
+
+    File history() { File d = new File(getFilesDir(), "history"); d.mkdirs(); return d; }
+
+    private void saveHistory() {
+        StringBuilder b = new StringBuilder(radio.title + ": " + band.name + "\n");
+        for (Signal s : store.snapshot()) if (s.lastSeen >= session) b.append(s.save()).append('\n');
+        File f = new File(history(), session + ".txt");
+        try (FileOutputStream o = new FileOutputStream(f)) { o.write(b.toString().getBytes("UTF-8")); } catch (IOException ignored) { }
+        File[] all = history().listFiles();
+        if (all != null && all.length > 40) {
+            java.util.Arrays.sort(all);
+            for (int i = 0; i < all.length - 40; i++) all[i].delete();
+        }
+    }
 
     // ---------- события рабочего потока ----------
 
     @Override public void status(String s, boolean on) {
+        final Thread from = Thread.currentThread();
         runOnUiThread(() -> {
-            if (engine == null) return; // отключились сами, текст уже стоит
+            if (runner == null) return; // отключились сами, текст уже стоит
+            if (from != worker) return; // прощание прежнего потока
             connected = on;
-            status.setText(s);
-            if (!on) {
-                engine = null;
-                connect.setText("Старт");
-                if (signalScreen.getVisibility() == View.VISIBLE) { toast(s); closeSignal(); }
-            }
+            statusText = s;
+            if (!on) { runner = null; replaying = false; toast(s); }
+            states();
+            if (on && !replaying && tab == SCAN) scan.refresh();
         });
     }
 
+    private Thread worker;
+
     @Override public void overview(float[] db, float progress, int n) {
         runOnUiThread(() -> {
-            overview.set(db, progress);
+            scan.graph.set(db, progress);
             sweeps = progress >= 1 ? n + 1 : n;
-            if (connected) status.setText("Проход " + (n + 1) + ", " + Math.round(progress * 100) + "%");
+            if (connected) status0("Проход " + (n + 1) + ", " + Math.round(progress * 100) + " %");
         });
     }
 
     @Override public void checking(int i, int n, double f) {
-        runOnUiThread(() -> { if (connected) status.setText("Проверяю " + i + " из " + n + ": " + mhz(f) + " МГц"); });
+        runOnUiThread(() -> { if (connected) status0("Проверяю " + i + (n > 0 ? " из " + n : "") + ": " + mhz(f) + " МГц"); });
     }
 
     @Override public void scanDone(String s) {
         String time = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
         runOnUiThread(() -> {
-            if (engine == null) return;
+            if (runner == null) return;
             boolean first = doneText.isEmpty();
-            doneText = "Сканирование завершено в " + time + ", частоты проверены. Слежу дальше.\n";
-            refresh();
-            if (first && signalScreen.getVisibility() != View.VISIBLE)
-                new AlertDialog.Builder(this).setTitle("Сканирование завершено").setMessage(s).setPositiveButton("К списку", null).show();
-        });
-    }
-
-    @Override public void analysis(Analyzer.Result r, Demod.Mode m) {
-        runOnUiThread(() -> {
-            String[] names = {"узкая FM", "широкая FM", "AM"};
-            boolean idle = r.kind == Analyzer.Kind.SILENT;
-            now.setText(idle ? "Сейчас передачи нет, жду"
-                : "Модуляция: " + r.mod() + "\nКодировка: " + r.code() + "\nПриём: " + names[m.ordinal()]);
-            now.setTextColor(idle ? Ui.MUTED : Ui.ACCENT);
+            doneText = "Сканирование завершено в " + time + ". Слежу дальше.";
+            saveHistory();
+            scan.refresh();
+            if (first && tab == SCAN) new AlertDialog.Builder(this).setTitle("Сканирование завершено").setMessage(s).setPositiveButton("К списку", null).show();
         });
     }
 
     @Override public void signals() {
         long now = System.currentTimeMillis();
-        if (now - signalsAt < 500) return;
+        if (now - signalsAt < 700) return;
         signalsAt = now;
-        runOnUiThread(this::refresh);
+        runOnUiThread(() -> scan.refresh());
+    }
+
+    @Override public void drone(String what) {
+        runOnUiThread(() -> {
+            long now = System.currentTimeMillis();
+            if (runner == null || !cfg.on(Opt.ALARM) || now - alarmAt < 60000) return;
+            alarmAt = now;
+            Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (v != null) {
+                if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(new long[] {0, 400, 200, 400, 200, 400}, -1)); else v.vibrate(1000);
+            }
+            new AlertDialog.Builder(this).setTitle("Возможен дрон").setMessage(what + "\n\nЭто признак, а не доказательство: похоже выглядят беспроводные камеры и некоторые датчики. Отсутствие находки не значит, что дронов нет.").setPositiveButton("Понятно", null).show();
+        });
     }
 
     @Override public void zoom(float[] db, double centre, double span) {
-        runOnUiThread(() -> { if (centre == freq) zoom.set(db, -1); });
+        runOnUiThread(() -> { if (Math.abs(centre - freq) < 1) { receive.graph.set(db, -1); if (tab == ANALYZE) analyze.graph.set(db, -1); } });
     }
 
-    @Override public void level(float db, float overload) {
+    @Override public void scatter(float[] iq, float[] hz) {
+        long now = System.currentTimeMillis();
+        if (tab != ANALYZE || now - scatterAt < 80) return;
+        scatterAt = now;
+        runOnUiThread(() -> analyze.scatter.set(iq, hz));
+    }
+
+    @Override public void level(float db, float overload, int gain) {
         sound.level(db);
         long now = System.currentTimeMillis();
         if (now - levelAt < 100) return;
         levelAt = now;
+        runOnUiThread(() -> receive.level(db, overload, gain));
+    }
+
+    @Override public void decoded(Frame f) {
+        String t = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
         runOnUiThread(() -> {
-            best = Math.max(best, db);
-            levelText.setText(String.format(Locale.US, "Уровень %.0f дБ, максимум %.0f", db, best));
-            levelBar.setProgress(Math.max(0, Math.min(90, Math.round(db + 90))));
-            levelHint.setText(overload > 0.01f ? "Перегрузка. Уменьшите усиление, иначе уровень врёт" : "");
+            if (decode.paused) return;
+            frames.add(0, f);
+            frameTimes.add(0, t);
+            if (frames.size() > 200) { frames.remove(200); frameTimes.remove(200); }
+            receive.last(f);
+            if (tab == DECODE) decode.refresh();
         });
     }
 
-    @Override public void decoded(Frame t) {
-        String line = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()) + "  " + t.text() + "\n\n";
+    @Override public void passport(Frame r, Demod.Mode m) {
         runOnUiThread(() -> {
-            logText.insert(0, line);
-            if (logText.length() > 20000) logText.setLength(20000);
-            log.setText(logText);
+            report = r;
+            reportMode = m;
+            receive.passport();
+            if (tab == ANALYZE) analyze.refresh();
+            if (tab == DECODE) decode.refresh();
+        });
+    }
+
+    @Override public void measured(int p, Frame r) {
+        runOnUiThread(() -> {
+            analyze.progress(p);
+            if (r == null) return;
+            String text = mhz(freq) + " МГц\n" + r.text();
+            new AlertDialog.Builder(this).setTitle("Результат измерения").setMessage(text)
+                .setPositiveButton("Понятно", null).setNeutralButton("Поделиться", (d, i) -> share(text)).show();
+        });
+    }
+
+    @Override public void recorded(int p) {
+        runOnUiThread(() -> {
+            record.progress(p);
+            if (p == 100) { recording = null; toast("Запись сохранена"); }
+            if (p < 0) { recording = null; toast("Запись прервана"); }
         });
     }
 
     @Override public void audio(float[] x, int n) { sound.play(x, n); }
+    @Override public void tone(boolean on) { sound.tone(on); }
 
     @Override public void test(int progress, ToneTest r) {
         runOnUiThread(() -> {
-            if (r == null) { testButton.setText(progress < 0 ? "Слышит ли он комнату?" : "Проверяю… " + progress + "%"); return; }
-            testButton.setText(r.confirmed ? "ДА: передатчик слышит комнату" : "Писк в эфире не обнаружен");
+            analyze.test(progress, r);
+            if (r == null) return;
             new AlertDialog.Builder(this).setTitle(r.confirmed ? "Это работающий микрофон" : "Писк не обнаружен")
                 .setMessage(r.confirmed
-                    ? "Писк телефона появлялся в эфире в такт. Включите «Близость», чтобы найти место: чем чаще щелчки, тем ближе."
-                    : "Аналоговый микрофон на этой частоте не подтвердился. Цифровой, шифрованный или молчащий жучок этой проверкой не выявить. Попробуйте также другой режим: узкую или широкую FM.")
+                    ? "Писк телефона появлялся в эфире в такт. На экране «Приёмник» включите «Близость»: чем чаще щелчки, тем ближе передатчик."
+                    : "Аналоговый микрофон на этой частоте не подтвердился. Цифровой, шифрованный или молчащий жучок этой проверкой не выявить. Попробуйте также другой режим: NFM или WFM.")
                 .setPositiveButton("Понятно", null).show();
         });
     }
-
-    @Override public void tone(boolean on) { sound.tone(on); }
 }

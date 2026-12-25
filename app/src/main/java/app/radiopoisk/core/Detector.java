@@ -13,6 +13,8 @@ public final class Detector {
 
     public float threshold = 8;
     public float lastFloor;
+    /** Искать зеркала IQ-приёмника; анализатору спектра это не нужно. */
+    public boolean mirrors = true;
 
     /** from..to: рабочие отсчёты спектра; binHz: ширина отсчёта; f0: частота отсчёта 0. */
     public List<Hit> find(float[] db, int from, int to, double f0, double binHz) {
@@ -31,7 +33,7 @@ public final class Detector {
         lastFloor = base;
 
         List<Hit> out = new ArrayList<>();
-        int gap = (int) Math.round(9000 / binHz);
+        int gap = Math.max(3, (int) Math.round(9000 / binHz));
         int i = from;
         while (i < to) {
             int b = Math.min(nb - 1, (i - from) / block);
@@ -59,6 +61,7 @@ public final class Detector {
             out.add(h);
             i = end + 1;
         }
+        if (!mirrors) return out;
         // Зеркала: слабая копия сильного сигнала по другую сторону от центра.
         double centre = f0 + db.length / 2 * binHz;
         List<Hit> clean = new ArrayList<>();

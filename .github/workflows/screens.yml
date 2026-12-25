@@ -1,0 +1,35 @@
+name: Экраны
+on:
+  push:
+    branches: [dev]
+permissions:
+  contents: write
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - run: ./gradlew --no-daemon assembleDebug
+      - name: Ускорение эмулятора
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Поддельный донгл
+        run: |
+          mkdir sim && javac -encoding UTF-8 -d sim app/src/main/java/app/radiopoisk/core/*.java simtest/SimTest.java
+          nohup java -Dfile.encoding=UTF-8 -cp sim SimTest serve 14500 > sim.log 2>&1 &
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          script: python3 tools/shots.py
+      - name: Снимки в ветку shots
+        if: always()
+        run: |
+          mkdir -p shots && cp sim.log shots/ || true
+          cd shots && git init -q -b shots && git add . && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Снимки ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" shots

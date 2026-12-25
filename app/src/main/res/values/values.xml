@@ -2,10 +2,10 @@
 <resources>
     <string name="app_name">Радиопоиск</string>
     <style name="App" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">#4FC3A1</item>
-        <item name="android:statusBarColor">#11161B</item>
-        <item name="android:navigationBarColor">#11161B</item>
+        <item name="android:colorAccent">#2FD4F5</item>
+        <item name="android:statusBarColor">#050B14</item>
+        <item name="android:navigationBarColor">#050B14</item>
         <item name="android:windowBackground">@color/bg</item>
     </style>
-    <color name="bg">#11161B</color>
+    <color name="bg">#050B14</color>
 </resources>

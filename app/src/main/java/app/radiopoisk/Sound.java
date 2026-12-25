@@ -11,7 +11,7 @@ import app.radiopoisk.core.ToneTest;
 final class Sound {
     static final int OFF = 0, LISTEN = 1, NEAR = 2;
     volatile int mode = LISTEN;
-    volatile float squelch = -200;
+    volatile float squelch = -200, volume = 0.7f;
     private volatile float level = -200;
     private final AudioTrack live = track(AudioTrack.MODE_STREAM, Demod.AUDIO / 3);
     private final AudioTrack beep = track(AudioTrack.MODE_STATIC, Demod.AUDIO);
@@ -43,15 +43,15 @@ final class Sound {
         if (mode == OFF) return;
         if (tmp.length < n) tmp = new float[n];
         if (mode == LISTEN) {
-            float g = level < squelch ? 0 : 1;
-            for (int i = 0; i < n; i++) tmp[i] = x[i] * g;
+            float g = level < squelch ? 0 : volume * 1.4f;
+            for (int i = 0; i < n; i++) tmp[i] = Math.max(-1, Math.min(1, x[i] * g));
         } else {
             // Чем сильнее сигнал, тем чаще щелчки: от одного до двадцати в секунду.
             double rate = Math.max(1, Math.min(20, 1 + (level + 70) / 65 * 19));
             for (int i = 0; i < n; i++, clock++) {
                 if (clock >= nextClick) nextClick = clock + Demod.AUDIO / rate;
                 double since = clock - (nextClick - Demod.AUDIO / rate);
-                tmp[i] = since < 500 ? (float) (0.6 * Math.sin(2 * Math.PI * 1100 * since / Demod.AUDIO) * (1 - since / 500)) : 0;
+                tmp[i] = since < 500 ? (float) (volume * Math.sin(2 * Math.PI * 1100 * since / Demod.AUDIO) * (1 - since / 500)) : 0;
             }
         }
         // Без ожидания: если звук не успевает, приём важнее.

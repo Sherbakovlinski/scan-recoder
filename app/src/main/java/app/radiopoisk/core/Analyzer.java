@@ -5,7 +5,7 @@ import java.util.Locale;
 
 /** Определяет модуляцию, число уровней и скорость по отрезку сигнала длиной около 0,75 с. */
 public final class Analyzer {
-    public enum Kind { SILENT, CARRIER, FM_SOUND, FM_STEREO, FM_TONE, AM, FSK2, FSK4, BURSTS, OTHER }
+    public enum Kind { SILENT, CARRIER, FM_SOUND, FM_STEREO, FM_TONE, AM, FSK2, FSK4, BURSTS, OTHER, COMB, VIDEO, HOP }
 
     public static final class Result {
         public Kind kind = Kind.OTHER;
@@ -24,6 +24,9 @@ public final class Analyzer {
                 case FSK2: return String.format(Locale.US, "2-FSK, %.0f бод, девиация %.1f кГц", baud, dev / 1000);
                 case FSK4: return String.format(Locale.US, "4-FSK, %.0f симв/с, девиация %.1f кГц", baud, dev / 1000);
                 case BURSTS: return "короткие посылки";
+                case VIDEO: return "аналоговое видео, широкая ЧМ, " + (tone < 15680 ? "PAL (15625 строк/с)" : "NTSC (15734 строки/с)");
+                case HOP: return "короткие пакеты со скачками частоты";
+                case COMB: return String.format(Locale.US, "нет: ровные линии через %.1f кГц", tone / 1000);
                 default: return "сложная, не опознана";
             }
         }
@@ -33,7 +36,9 @@ public final class Analyzer {
                 case FSK4: return "2 бита на символ";
                 case FM_SOUND: case FM_STEREO: case AM: return "аналоговый звук, кода нет";
                 case FM_TONE: return "тон, данных нет";
-                case CARRIER: return "данных нет";
+                case VIDEO: return "аналоговая картинка, кода нет";
+                case HOP: return "цифровая, содержимое закрыто";
+                case CARRIER: case COMB: return "данных нет";
                 default: return "не определена";
             }
         }
@@ -48,14 +53,20 @@ public final class Analyzer {
         return Math.rint(b / 10) * 10;
     }
 
-    private static boolean standard(double b) { for (double r : RATES) if (r == b) return true; return false; }
+    static boolean standard(double b) { for (double r : RATES) if (r == b) return true; return false; }
 
     private final boolean wide;
     private final int fs;
     private final float[] fm, pw;
     private int n;
 
-    public Analyzer(boolean wide) {
+    private final int forced;
+
+    public Analyzer(boolean wide) { this(wide, 0); }
+
+    /** forced: скорость, заданная вручную, или 0. */
+    public Analyzer(boolean wide, int forced) {
+        this.forced = forced;
         this.wide = wide;
         fs = wide ? Demod.MID : Demod.AUDIO;
         fm = new float[fs * 3 / 4];
@@ -178,6 +189,7 @@ public final class Analyzer {
 
     /** Ищет тактовую частоту символов и проверяет, что в середине символов уровни действительно дискретны. */
     private boolean symbols(float[] x, Result r) {
+        if (forced > 0) return eye(x, forced, r);
         int m = Integer.highestOneBit(Math.min(x.length - 2, 65536));
         if (m < 2048) return false;
         float[] re = new float[m], im = new float[m];
@@ -258,7 +270,7 @@ public final class Analyzer {
         if (flips > cnt * 0.9) return false; // это тон, а не данные
         boolean four = Math.sqrt(e4 / cnt) < 0.125 && occ[1] > cnt * 0.07 && occ[2] > cnt * 0.07 && occ[0] > cnt * 0.07 && occ[3] > cnt * 0.07;
         // Нестандартной скорости верим только при безупречной картине уровней
-        if (four && !standard(baud) || !four && centre > cnt * (standard(baud) ? 0.035 : 0.01)) return false;
+        if (four && !standard(baud) || !four && centre > cnt * (forced > 0 ? 0.08 : standard(baud) ? 0.035 : 0.01)) return false;
         r.kind = four ? Kind.FSK4 : Kind.FSK2;
         r.baud = baud;
         r.dev = out * fs;
@@ -270,7 +282,7 @@ public final class Analyzer {
         }
         r.bits = b.toString();
         // Такт мог найтись на удвоенной частоте: тогда каждый бит записан дважды
-        while (!four && r.baud > 600) {
+        while (!four && forced == 0 && r.baud > 600) {
             int[] change = new int[2];
             for (int i = 1; i < r.bits.length(); i++) if (r.bits.charAt(i) != r.bits.charAt(i - 1)) change[i & 1]++;
             int skip = change[0] <= change[1] ? 1 : 0; // пары начинаются с нечётной или чётной позиции
