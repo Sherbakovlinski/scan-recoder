@@ -642,6 +642,7 @@ public final class Engine extends Runner {
             }
 
             dec.feed(d);
+            flushPending();
             if (d.mode == Demod.Mode.WFM) pass[0].time.feed(d.midPower, d.midN, Demod.MID, norm());
             else pass[0].time.feed(d.nbPower, d.audioN, Demod.AUDIO, norm());
             if (hz > 1e9 && cfg.on(Opt.DRONES)) { double line = video.feed(block); if (video.ready) pass[0].video(line); }
@@ -723,6 +724,18 @@ public final class Engine extends Runner {
         return b;
     }
 
+    private Frame pending;
+    private long pendingAt;
+
+    /** Посылка так и не повторилась: показываем с оговоркой. */
+    private void flushPending() {
+        if (pending == null || System.currentTimeMillis() - pendingAt < 1500) return;
+        Frame f = pending;
+        pending = null;
+        f.field("проверка", "принято один раз, возможна ошибка");
+        l.decoded(f);
+    }
+
     private void decoded(Frame f) {
         long now = System.currentTimeMillis();
         boolean strict = cfg.on(Opt.CONFIRM);
@@ -736,7 +749,12 @@ public final class Engine extends Runner {
             if (recent.size() > 64) recent.remove(recent.keySet().iterator().next());
             boolean counted = false;
             for (String[] x : f.fields) counted |= x[0].equals("повторов в посылке") || x[0].equals("контрольная сумма");
-            if (strict && at == null && !counted) return;
+            if (f.category == Group.REMOTE && !counted && at == null) { // пульты повторяют посылку: ждём совпадения
+                if (!strict) { pending = f; pendingAt = now; }
+                return;
+            }
+            if (pending != null && pending.key().equals(f.key())) { pending = null; f.field("проверка", "принято одинаково несколько раз"); at = null; }
+            if (strict && at == null && !counted && f.category != Group.REMOTE) return;
             if (at != null && now - at < 2500) return; // повтор той же посылки
         }
         l.decoded(f);

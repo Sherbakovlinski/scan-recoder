@@ -56,7 +56,7 @@ final class GraphView extends View {
     void onTap(Tap t) { tap = t; }
     void labels(String... l) { labels = l; invalidate(); }
     void unit(String u) { unit = u; }
-    void reset() { data = null; bmp = null; scaled = false; peak = -200; invalidate(); }
+    void reset() { data = null; bmp = null; scaled = false; peak = -200; progress = -1; invalidate(); }
 
     void set(float[] db, float progress) {
         data = db;

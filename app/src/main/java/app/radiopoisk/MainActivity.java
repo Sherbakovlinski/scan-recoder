@@ -201,7 +201,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         }
         // Приёмник один: на экране сканера он ищет, на остальных слушает выбранную частоту
         if (changed && runner != null && connected && !replaying) {
-            if (k == SCAN) { sweeps = 0; runner.scan(band); }
+            if (k == SCAN) { sweeps = 0; listening = false; status0("Сканирую"); runner.scan(band); }
             else if (leftScan && k != MORE && freq > 0) retune();
         }
         screens[k].state();
@@ -294,7 +294,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     void open(double hz, double bw, String why) {
         if (runner == null || !connected || replaying) { toast("Сначала нажмите «Старт»"); return; }
         if (!radio.covers(hz)) { toast(radio.title + " принимает " + radio.span()); return; }
-        freq = hz;
+        freq = Math.rint(hz / 100) * 100; // точнее измерить нельзя
         width = bw;
         int m = cfg.get(Opt.MODE);
         auto = m == 0;
@@ -313,8 +313,13 @@ public final class MainActivity extends Activity implements Engine.Listener {
         analyze.reset();
         decode.refresh();
         if (runner == null) return;
+        status0((runner.listens() ? "Слушаю " : "Измеряю ") + mhz(freq) + " МГц");
+        listening = true;
         if (auto) runner.tuneAuto(freq, width); else runner.tune(freq, mode);
     }
+
+    /** Приёмник занят одной частотой, сообщения о проходах уже не к месту. */
+    private boolean listening;
 
     void shift(double d) {
         if (freq == 0 || replaying) return;
@@ -398,7 +403,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
         sweeps = 0;
         doneText = "";
         session = System.currentTimeMillis();
-        if (tab != SCAN && freq > 0) { if (auto) r.tuneAuto(freq, width); else r.tune(freq, mode); }
+        listening = tab != SCAN && freq > 0;
+        if (listening) { if (auto) r.tuneAuto(freq, width); else r.tune(freq, mode); }
         status0("Подключаюсь…");
         worker = new Thread(r, "radio");
         worker.start();
@@ -543,12 +549,12 @@ public final class MainActivity extends Activity implements Engine.Listener {
         runOnUiThread(() -> {
             scan.graph.set(db, progress);
             sweeps = progress >= 1 ? n + 1 : n;
-            if (connected) status0("Проход " + (n + 1) + ", " + Math.round(progress * 100) + " %");
+            if (connected && !listening) status0("Проход " + (n + 1) + ", " + Math.round(progress * 100) + " %");
         });
     }
 
     @Override public void checking(int i, int n, double f) {
-        runOnUiThread(() -> { if (connected) status0("Проверяю " + i + (n > 0 ? " из " + n : "") + ": " + mhz(f) + " МГц"); });
+        runOnUiThread(() -> { if (connected && !listening) status0("Проверяю " + i + (n > 0 ? " из " + n : "") + ": " + mhz(f) + " МГц"); });
     }
 
     @Override public void scanDone(String s) {

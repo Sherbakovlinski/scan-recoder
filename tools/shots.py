@@ -58,6 +58,8 @@ def press(text, wait=1.5):
     a, b, c, d = map(int, m[-1].groups()[1:])
     adb('shell', 'input', 'tap', str((a + c) // 2), str((b + d) // 2)); time.sleep(wait)
 
+def at(x, y, wait=2): adb('shell', 'input', 'tap', str(x), str(y)); time.sleep(wait)
+
 def tab(i, wait=2): adb('shell', 'input', 'tap', str(int(1080 * (i + 0.5) / 6)), '1716'); time.sleep(wait)
 def back(): adb('shell', 'input', 'keyevent', '4'); time.sleep(1.2)
 
@@ -81,10 +83,10 @@ for _ in range(20):
     time.sleep(4)
 shot('04_done'); back(); time.sleep(1); shot('05_list'); swipe(); shot('06_list2')
 swipe(); tap('EV1527', 9); shot('07_receiver'); swipe(); shot('08_receiver2')
-tab(3, 5); shot('09_decoder'); tap('HEX'); shot('10_hex')
-tab(2, 3); shot('11_params'); tap('Сигнал', 3, last=False); shot('12_signal'); tap('Статистика'); shot('13_stats')
-tab(4); tap('Начать', 4); shot('14_record'); tap('Остановить', 3); shot('15_files')
-tap('cu8', 2, last=True); shot('15_menu'); tap('Воспроизвести', 7); shot('16_replay')
+tab(3, 5); shot('09_decoder'); at(540, 822); shot('10_hex')
+tab(2, 3); shot('11_params'); at(540, 275, 4); shot('12_signal'); tap('Статистика'); shot('13_stats')
+tab(4); at(540, 702, 4); shot('14_record'); at(540, 702, 3); shot('15_files')
+at(540, 960); shot('15_menu'); tap('Воспроизвести', 7) or back(); shot('16_replay')
 tab(5); shot('17_more'); tap('Настройки'); shot('18_settings')
 for i in range(3): swipe(); shot(f'19_settings{i}')
 back(); tap('История'); shot('20_history'); tap('сигналов'); shot('21_past'); back(); back()
