@@ -121,7 +121,7 @@ final class SignalList extends BaseAdapter {
         c.getChildAt(0).setBackground(Ui.box(a, r.color, 0));
         boolean louder = base && s.louder();
         TextView f = (TextView) t.getChildAt(0), k = (TextView) t.getChildAt(1), d = (TextView) t.getChildAt(2);
-        f.setText(String.format(Locale.US, "%.6f MHz", s.freq / 1e6) + (louder ? "  ↑ сильнее" : ""));
+        f.setText(String.format(Locale.US, "%.4f МГц", s.freq / 1e6) + (louder ? "  ↑ сильнее" : ""));
         f.setTextColor(louder ? Ui.WARN : Ui.INK);
         k.setText(s.type());
         String mod = s.kind == null ? s.mod.isEmpty() ? "" : s.mod + "\n" : s.kind == Analyzer.Kind.SILENT ? "при проверке молчал, тип по частоте\n"

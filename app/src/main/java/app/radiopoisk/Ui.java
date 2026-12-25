@@ -58,6 +58,14 @@ final class Ui {
         return t;
     }
 
+    /** Поле ввода с отступами, как у текста окна. */
+    static View inset(View v) {
+        LinearLayout l = new LinearLayout(v.getContext());
+        l.setPadding(dp(v.getContext(), 20), 0, dp(v.getContext(), 20), 0);
+        l.addView(v, new LinearLayout.LayoutParams(MATCH, WRAP));
+        return l;
+    }
+
     static LinearLayout column(Context c) {
         LinearLayout l = new LinearLayout(c);
         l.setOrientation(LinearLayout.VERTICAL);

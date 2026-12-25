@@ -164,7 +164,7 @@ final class MoreScreen extends MainActivity.Screen {
             EditText e = new EditText(a);
             e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
             e.setText(String.valueOf(a.cfg.get(o)));
-            new AlertDialog.Builder(a).setTitle(o.title).setMessage(o.hint).setView(e).setPositiveButton("Сохранить", (d, i) -> {
+            new AlertDialog.Builder(a).setTitle(o.title).setMessage(o.hint).setView(Ui.inset(e)).setPositiveButton("Сохранить", (d, i) -> {
                 try {
                     int v = Integer.parseInt(e.getText().toString().trim());
                     if (Math.abs(v) > 300) a.toast("Допустимо от −300 до 300"); else changed(o, v);

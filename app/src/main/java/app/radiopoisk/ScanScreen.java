@@ -151,7 +151,7 @@ final class ScanScreen extends MainActivity.Screen {
 
     void askFrequency() {
         EditText f = number("частота, МГц");
-        new AlertDialog.Builder(a).setTitle("Открыть частоту").setView(f).setPositiveButton("Открыть", (d, i) -> { double v = parse(f); a.open(v, 12000, Band.guess(v, 12000)); })
+        new AlertDialog.Builder(a).setTitle("Открыть частоту").setView(Ui.inset(f)).setPositiveButton("Открыть", (d, i) -> { double v = parse(f); a.open(v, 12000, Band.guess(v, 12000)); })
             .setNegativeButton("Отмена", null).show();
     }
 

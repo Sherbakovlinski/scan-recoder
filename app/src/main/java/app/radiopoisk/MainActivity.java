@@ -352,7 +352,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         EditText e = new EditText(this);
         e.setHint("192.168.1.10:1234");
         e.setText(host);
-        new AlertDialog.Builder(this).setTitle("Адрес rtl_tcp").setMessage("На компьютере с донглом запустите: rtl_tcp -a 0.0.0.0").setView(e)
+        new AlertDialog.Builder(this).setTitle("Адрес rtl_tcp").setMessage("На компьютере с донглом запустите: rtl_tcp -a 0.0.0.0").setView(Ui.inset(e))
             .setPositiveButton("Подключить", (d, i) -> {
                 String[] p = e.getText().toString().trim().split(":");
                 int port = 1234;
