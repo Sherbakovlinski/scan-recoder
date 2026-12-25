@@ -9,10 +9,8 @@ import java.util.Map;
 
 /** Короткие цифровые посылки: брелоки, датчики, пульты (OOK и простая FSK). */
 public final class PulseDecoder {
-    public interface Out { void text(String s); }
-
     private static final double US = 1e6 / Demod.MID;
-    private final Out out;
+    private final Frame.Out out;
     private float noise = -1, smooth, peak;
     private boolean high;
     private int run;
@@ -21,7 +19,7 @@ public final class PulseDecoder {
     private int fmN;
     private boolean longCarrier;
 
-    public PulseDecoder(Out out) { this.out = out; }
+    public PulseDecoder(Frame.Out out) { this.out = out; }
 
     public void feed(float[] power, float[] freq, int n) {
         if (n == 0) return;
@@ -76,43 +74,49 @@ public final class PulseDecoder {
     }
 
     private void finish() {
-        String r = null;
+        Frame r = null;
         if (!longCarrier) {
             if (pulses.size() >= 8) r = ook();
             else if (pulses.size() <= 2 && pulses.get(0) * US > 3000) r = fsk();
         }
         longCarrier = false;
         reset();
-        if (r != null) out.text(r);
+        if (r != null) out.frame(r);
     }
 
     private static double[] split(List<Integer> v) { // {короткий, длинный, порог}; длинный=0, если группа одна
         int[] a = new int[v.size()];
         for (int i = 0; i < a.length; i++) a[i] = v.get(i);
         Arrays.sort(a);
-        double lo = a[a.length / 20], hi = a[a.length - 1 - a.length / 20];
+        int from = a.length / 20, to = a.length - 1 - (a.length + 10) / 20;
+        double lo = a[from], hi = a[Math.max(from, to)];
         if (hi < lo * 1.5) return new double[] {a[a.length / 2], 0, 1e18};
         double t = Math.sqrt(lo * hi), s = 0, l = 0;
         int ns = 0, nl = 0;
-        for (int x : a) if (x < t) { s += x; ns++; } else { l += x; nl++; }
+        for (int i = from; i <= to; i++) if (a[i] < t) { s += a[i]; ns++; } else { l += a[i]; nl++; }
         return new double[] {s / Math.max(1, ns), l / Math.max(1, nl), t};
     }
 
-    private String ook() {
-        int[] g = new int[gaps.size()];
-        for (int i = 0; i < g.length; i++) g[i] = gaps.get(i);
-        Arrays.sort(g);
-        double breakGap = g[g.length / 2] * 4.5;
+    private Frame ook() {
+        double[] q0 = split(gaps);
+        double breakGap = q0[1] > 0 ? q0[1] * 1.6 : q0[0] * 2.5;
         List<Integer> inner = new ArrayList<>();
         for (int x : gaps) if (x <= breakGap) inner.add(x);
         double[] p = split(pulses), q = split(inner);
-        double pmed = p[0] * US;
-        if (pmed < 40) return null; // слишком коротко, скорее всего помеха
-        String kind;
+        if (p[0] * US < 40) return null; // слишком коротко, скорее всего помеха
+        String mod = "OOK (включение и выключение несущей)";
         int mode;
-        if (p[1] == 0 && q[1] == 0) return String.format(Locale.US, "Импульсы без данных: %d шт., длина %.0f мкс, пауза %.0f мкс", pulses.size(), p[0] * US, q[0] * US);
-        if (p[1] == 0) { kind = "PPM"; mode = 1; }
-        else if (q[1] == 0) { kind = "PWM"; mode = 0; }
+        String code;
+        if (p[1] == 0 && q[1] == 0) {
+            Frame f = new Frame("Серия одинаковых импульсов");
+            f.mod = mod;
+            f.category = Group.UNKNOWN;
+            f.type = "данных нет";
+            f.field("импульсы", String.format(Locale.US, "%d шт. по %.0f мкс, пауза %.0f мкс", pulses.size(), round(p[0] * US, 20), round(q[0] * US, 20)));
+            return f;
+        }
+        if (p[1] == 0) { mode = 1; code = "PPM: бит задаёт длина паузы"; }
+        else if (q[1] == 0) { mode = 0; code = "PWM: бит задаёт длина импульса"; }
         else {
             // У PWM сумма импульса и паузы постоянна, у манчестера нет.
             int same = 0, cnt = 0;
@@ -122,7 +126,8 @@ public final class PulseDecoder {
                 cnt++;
                 if (Math.abs(pulses.get(i) + gaps.get(i) - period) < period * 0.18) same++;
             }
-            if (same > cnt * 0.85) { kind = "PWM"; mode = 0; } else { kind = "манчестер"; mode = 2; }
+            if (same > cnt * 0.85) { mode = 0; code = "PWM: бит задаёт длина импульса"; }
+            else { mode = 2; code = "манчестер: бит задаёт направление перепада"; }
         }
         Map<String, Integer> rows = new LinkedHashMap<>();
         StringBuilder b = new StringBuilder();
@@ -132,7 +137,7 @@ public final class PulseDecoder {
             if (mode == 0) b.append(pulses.get(i) > p[2] ? '1' : '0');
             else if (mode == 1) { if (!last) b.append(gaps.get(i) > q[2] ? '1' : '0'); }
             else {
-                // Фронт в середине бита: спад даёт 1, подъём даёт 0.
+                // Спад в середине бита даёт 1, подъём даёт 0.
                 if (pulses.get(i) > p[2]) { b.append('1'); half = false; }
                 else if (half) { b.append('1'); half = false; }
                 else half = true;
@@ -152,15 +157,62 @@ public final class PulseDecoder {
         for (Map.Entry<String, Integer> e : rows.entrySet())
             if (best == null || e.getValue() > rows.get(best)) best = e.getKey();
         if (best == null) return null;
-        int rep = rows.get(best);
-        // 25-й короткий импульс у пультов EV1527/PT2262 служит разделителем, а не данными
-        if (mode == 0 && best.length() == 25 && best.endsWith("0")) best = best.substring(0, 24);
-        String hint = mode == 0 && best.length() == 24 ? ", похоже на пульт EV1527/PT2262" : "";
-        return String.format(Locale.US, "OOK %s, %d бит%s%s\nимпульс %.0f/%.0f мкс\nHEX %s",
-                kind, best.length(), rep > 1 ? ", повторов " + rep : "", hint, round(p[0] * US, 20), round(p[1] * US, 20), hex(best));
+        Frame f = known(best, mode);
+        f.mod = mod;
+        f.code = code + String.format(Locale.US, "; импульс %.0f", round(p[0] * US, 20))
+            + (p[1] > 0 ? String.format(Locale.US, "/%.0f", round(p[1] * US, 20)) : "") + " мкс";
+        f.category = Group.REMOTE;
+        if (rows.get(best) > 1) f.field("повторов в посылке", rows.get(best));
+        return f;
     }
 
-    private String fsk() {
+    /** Известные форматы брелоков и датчиков. */
+    private static Frame known(String b, int mode) {
+        // 25-й короткий импульс у этих пультов служит разделителем, а не данными
+        if (mode == 0 && b.length() == 25 && b.endsWith("0")) b = b.substring(0, 24);
+        Frame f;
+        if (mode == 0 && b.length() == 24) {
+            StringBuilder tri = new StringBuilder();
+            for (int i = 0; i < 24; i += 2) {
+                String p = b.substring(i, i + 2);
+                tri.append(p.equals("00") ? '0' : p.equals("11") ? '1' : p.equals("01") ? 'F' : '?');
+            }
+            boolean pt = tri.indexOf("?") < 0;
+            f = new Frame(pt ? "Пульт или датчик, формат PT2262" : "Пульт или датчик, формат EV1527");
+            f.type = "команда с постоянным кодом";
+            if (pt) f.field("адрес (троичный)", tri.substring(0, 8)).field("команда", tri.substring(8));
+            else f.field("номер пульта", Bits.hex(b.substring(0, 20)) + " (20 бит)").field("кнопка", b.substring(20));
+        } else if (mode == 0 && b.length() >= 64 && b.length() <= 69) {
+            f = new Frame("Пульт с меняющимся кодом, похоже на KeeLoq");
+            f.type = "команда, часть зашифрована";
+            f.field("зашифрованная часть", "первые 32 бита, меняются при каждом нажатии, прочитать нельзя");
+            f.field("открытая часть", Bits.group(b.substring(32), 64) + " (номер пульта и кнопка)");
+        } else if (mode == 1 && b.length() == 36 && nexus(b)) {
+            int t = Integer.parseInt(b.substring(12, 24), 2);
+            if (t >= 2048) t -= 4096;
+            f = new Frame("Датчик погоды, формат Nexus");
+            f.type = "температура и влажность";
+            f.field("номер датчика", Integer.parseInt(b.substring(0, 8), 2));
+            f.field("батарея", b.charAt(8) == '1' ? "в норме" : "разряжена");
+            f.field("канал", Integer.parseInt(b.substring(10, 12), 2) + 1);
+            f.field("температура", String.format(Locale.US, "%.1f °C", t / 10.0));
+            f.field("влажность", Integer.parseInt(b.substring(28), 2) + " %");
+        } else {
+            f = new Frame("Посылка пульта или датчика");
+            f.type = "двоичные данные, формат не опознан";
+            f.field("данные", b.length() + " бит");
+        }
+        f.bits = b;
+        return f;
+    }
+
+    private static boolean nexus(String b) {
+        int t = Integer.parseInt(b.substring(12, 24), 2), h = Integer.parseInt(b.substring(28), 2);
+        if (t >= 2048) t -= 4096;
+        return b.startsWith("1111", 24) && b.charAt(9) == '0' && t > -400 && t < 700 && h <= 100;
+    }
+
+    private Frame fsk() {
         int skip = 64, n = fmN - 64;
         if (n - skip < 512) return null;
         float[] f = new float[n - skip];
@@ -205,20 +257,18 @@ public final class PulseDecoder {
             int k = (int) Math.max(1, Math.rint(runs.get(i) / unit));
             for (int j = 0; j < k && j < 64; j++) b.append(v ? '1' : '0');
         }
-        return String.format(Locale.US, "FSK, около %.0f бод, девиация %.0f кГц, %d бит\nHEX %s",
-                round(Demod.MID / unit, 50), dev / 1000, b.length(), hex(b.toString()));
+        double baud = Demod.MID / unit;
+        double shown = Analyzer.nice(baud);
+        Frame out = Bits.describe(b.toString(), String.format(Locale.US, "2-FSK, %.0f бод, девиация %.0f кГц", shown, dev / 1000), shown);
+        // Одно чередование без данных: начало чужой длинной передачи
+        return b.length() - Math.max(0, alternating(b)) < 12 ? null : out;
+    }
+
+    private static int alternating(CharSequence b) {
+        int n = 1;
+        for (int i = 1; i < b.length(); i++) if (b.charAt(i) != b.charAt(i - 1)) n++;
+        return n;
     }
 
     private static double round(double v, double to) { return Math.rint(v / to) * to; }
-
-    static String hex(String bits) {
-        StringBuilder h = new StringBuilder();
-        for (int i = 0; i < bits.length() && i < 512; i += 4) {
-            int v = 0;
-            for (int j = 0; j < 4; j++) v = v * 2 + (i + j < bits.length() && bits.charAt(i + j) == '1' ? 1 : 0);
-            h.append(Character.toUpperCase(Character.forDigit(v, 16)));
-            if (i % 8 == 4) h.append(' ');
-        }
-        return h.toString().trim();
-    }
 }

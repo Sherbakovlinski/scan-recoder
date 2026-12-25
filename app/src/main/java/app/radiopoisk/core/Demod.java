@@ -21,6 +21,8 @@ public final class Demod {
 
     /** Результаты последнего блока. */
     public float[] audio, disc, midPower, midFm;
+    /** Узкий канал 32 кГц: мощность и частота, доступны в режимах NFM и AM. */
+    public float[] nbPower, nbFm;
     public int audioN, midN;
     public float level = -120, overload;
 
@@ -42,7 +44,7 @@ public final class Demod {
             int m = n / 8 + 2;
             mi = new float[m]; mq = new float[m]; midPower = new float[m]; midFm = new float[m];
             int k = m / 8 + 2;
-            ni = new float[k]; nq = new float[k]; audio = new float[k]; disc = new float[k];
+            ni = new float[k]; nq = new float[k]; audio = new float[k]; disc = new float[k]; nbPower = new float[k]; nbFm = new float[k];
         }
         int clip = 0;
         for (int i = 0; i < n; i++) {
@@ -76,16 +78,17 @@ public final class Demod {
             audioN = ci.run(mi, midN, ni);
             cq.run(mq, midN, nq);
             p = 0;
-            for (int i = 0; i < audioN; i++) p += ni[i] * ni[i] + nq[i] * nq[i];
+            for (int i = 0; i < audioN; i++) p += nbPower[i] = ni[i] * ni[i] + nq[i] * nq[i];
             float mean = (float) Math.sqrt(p / Math.max(1, audioN)) + 1e-9f;
             float sx = pi, sy = pq;
             pi = lx; pq = ly;
             for (int i = 0; i < audioN; i++) {
+                nbFm[i] = fm(ni[i], nq[i]);
                 if (mode == Mode.AM) {
-                    disc[i] = (float) Math.sqrt(ni[i] * ni[i] + nq[i] * nq[i]) / mean - 1;
+                    disc[i] = (float) Math.sqrt(nbPower[i]) / mean - 1;
                     audio[i] = clamp(block(disc[i]) * 0.7f);
                 } else {
-                    disc[i] = fm(ni[i], nq[i]);
+                    disc[i] = nbFm[i];
                     // 300 Гц и выше: убирает субтон из динамика
                     float v = disc[i] * AUDIO / 5e3f;
                     audio[i] = clamp(highpass(v) * 0.8f);

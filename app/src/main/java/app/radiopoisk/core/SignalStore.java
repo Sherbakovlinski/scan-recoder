@@ -39,7 +39,7 @@ public final class SignalStore {
         best.snr = h.snr;
         best.lastSeen = now;
         best.hits++;
-        best.spur = "помеха самого донгла".equals(best.type());
+        best.spur = "помеха самого донгла".equals(Band.guess(best.freq, best.bw));
     }
 
     public synchronized List<Signal> snapshot() {
@@ -53,10 +53,55 @@ public final class SignalStore {
         return r;
     }
 
+    /** Новые сверху, дальше по группам, внутри группы сначала те, что стали сильнее. */
     private static int rank(Signal s, boolean base) {
-        if (s.spur) return 3;
-        if (!base) return 1;
-        return !s.known ? 0 : s.louder() ? 1 : 2;
+        if (base && !s.known && !s.spur) return 0;
+        return 2 + s.group().ordinal() * 2 + (base && s.louder() ? 0 : 1);
+    }
+
+    /** Что ещё не проверено: слышимое недавно, не больше трёх попыток на молчащие. */
+    synchronized List<Signal> unchecked(long since) {
+        List<Signal> r = new ArrayList<>();
+        for (Signal s : snapshot()) {
+            boolean open = s.kind == null || s.kind == Analyzer.Kind.SILENT || s.kind == Analyzer.Kind.CARRIER || s.kind == Analyzer.Kind.BURSTS && s.proto.isEmpty();
+            if (open && s.tries < 3 && s.lastSeen >= since) r.add(s);
+        }
+        return r;
+    }
+
+    synchronized void identified(int id, Analyzer.Result a, Frame f) {
+        for (Signal s : all) {
+            if (s.id != id) continue;
+            s.tries++;
+            if (a != null && !(a.kind == Analyzer.Kind.SILENT && s.kind != null)) {
+                s.kind = a.kind;
+                s.mod = a.mod();
+                s.code = a.code();
+            }
+            if (f != null) {
+                s.proto = f.title;
+                s.decoded = f.category;
+                if (!f.mod.isEmpty()) s.mod = f.mod;
+                if (!f.code.isEmpty()) s.code = f.code;
+            }
+        }
+    }
+
+    /** Итог для человека: сколько чего нашлось. */
+    public String summary() {
+        int[] n = new int[Group.values().length];
+        List<Signal> l = snapshot();
+        int fresh = 0, total = 0;
+        for (Signal s : l) {
+            if (s.lastSeen == 0) continue;
+            total++;
+            n[s.group().ordinal()]++;
+            if (hasBaseline() && !s.known && !s.spur) fresh++;
+        }
+        StringBuilder b = new StringBuilder("Найдено сигналов: ").append(total);
+        if (hasBaseline()) b.append(", новых: ").append(fresh);
+        for (Group g : Group.values()) if (n[g.ordinal()] > 0) b.append("\n").append(g.title).append(": ").append(n[g.ordinal()]);
+        return b.toString();
     }
 
     public synchronized boolean hasBaseline() { return hasBaseline; }
@@ -93,7 +138,7 @@ public final class SignalStore {
                 s.basePower = s.power = s.maxPower = Float.parseFloat(p[2]);
                 s.known = true;
                 s.id = nextId++;
-                s.spur = "помеха самого донгла".equals(s.type());
+                s.spur = "помеха самого донгла".equals(Band.guess(s.freq, s.bw));
                 all.add(s);
                 hasBaseline = true;
             } catch (NumberFormatException ignored) { }

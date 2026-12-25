@@ -22,9 +22,11 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import app.radiopoisk.core.Analyzer;
 import app.radiopoisk.core.Band;
 import app.radiopoisk.core.Demod;
 import app.radiopoisk.core.Engine;
+import app.radiopoisk.core.Frame;
 import app.radiopoisk.core.Signal;
 import app.radiopoisk.core.SignalStore;
 import app.radiopoisk.core.ToneTest;
@@ -51,14 +53,18 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private TextView status, connect, bandButton, summary;
     private GraphView overview;
     private List<Signal> rows = new ArrayList<>();
+    private final List<Object> items = new ArrayList<>(); // заголовки групп и сигналы
+    private String doneText = "";
     private Rows adapter;
     private int sweeps;
     private volatile long signalsAt;
     // сигнал
     private double freq;
     private Demod.Mode mode = Demod.Mode.NFM;
-    private TextView title, kind, levelText, levelHint, testButton, log;
-    private final TextView[] modeButtons = new TextView[3], soundButtons = new TextView[3];
+    private boolean auto = true;
+    private double width;
+    private TextView title, kind, now, levelText, levelHint, testButton, log;
+    private final TextView[] modeButtons = new TextView[4], soundButtons = new TextView[3];
     private ProgressBar levelBar;
     private GraphView zoom;
     private float best = -200;
@@ -109,7 +115,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         ListView list = new ListView(this);
         list.setDivider(null);
         list.setAdapter(adapter = new Rows());
-        list.setOnItemClickListener((a, v, i, id) -> { Signal s = rows.get(i); open(s.freq, s.bw); });
+        list.setOnItemClickListener((a, v, i, id) -> { if (items.get(i) instanceof Signal) openSignal((Signal) items.get(i)); });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
         lp.topMargin = Ui.dp(this, 6);
         c.addView(list, lp);
@@ -125,27 +131,40 @@ public final class MainActivity extends Activity implements Engine.Listener {
     }
 
     private final class Rows extends BaseAdapter {
-        @Override public int getCount() { return rows.size(); }
-        @Override public Object getItem(int i) { return rows.get(i); }
-        @Override public long getItemId(int i) { return rows.get(i).id; }
+        @Override public int getCount() { return items.size(); }
+        @Override public Object getItem(int i) { return items.get(i); }
+        @Override public long getItemId(int i) { Object o = items.get(i); return o instanceof Signal ? ((Signal) o).id : -1 - o.hashCode() % 1000000L; }
+        @Override public int getViewTypeCount() { return 2; }
+        @Override public int getItemViewType(int i) { return items.get(i) instanceof Signal ? 0 : 1; }
+        @Override public boolean isEnabled(int i) { return items.get(i) instanceof Signal; }
         @Override public boolean hasStableIds() { return true; }
         @Override public View getView(int i, View old, ViewGroup parent) {
+            if (!(items.get(i) instanceof Signal)) {
+                TextView h = old != null ? (TextView) old : Ui.text(MainActivity.this, "", 15, Ui.ACCENT);
+                h.setPadding(Ui.dp(MainActivity.this, 4), Ui.dp(MainActivity.this, 16), 0, Ui.dp(MainActivity.this, 4));
+                h.setText((String) items.get(i));
+                return h;
+            }
             LinearLayout c = (LinearLayout) old;
             if (c == null) {
                 c = Ui.column(MainActivity.this);
                 int v = Ui.dp(MainActivity.this, 9);
                 c.setPadding(Ui.dp(MainActivity.this, 4), v, 0, v);
                 c.addView(Ui.text(MainActivity.this, "", 18, Ui.INK));
+                c.addView(Ui.text(MainActivity.this, "", 14, Ui.INK));
                 c.addView(Ui.text(MainActivity.this, "", 13, Ui.MUTED));
             }
-            Signal s = rows.get(i);
+            Signal s = (Signal) items.get(i);
             boolean base = store.hasBaseline(), fresh = base && !s.known && !s.spur;
             String mark = fresh ? "   НОВЫЙ" : base && s.louder() ? "   СИЛЬНЕЕ, ЧЕМ БЫЛ" : "";
-            TextView a = (TextView) c.getChildAt(0), b = (TextView) c.getChildAt(1);
+            TextView a = (TextView) c.getChildAt(0), k = (TextView) c.getChildAt(1), b = (TextView) c.getChildAt(2);
             a.setText(mhz(s.freq) + " МГц" + mark);
             a.setTextColor(fresh ? Ui.ALERT : !mark.isEmpty() ? Ui.WARN : s.spur ? Ui.MUTED : Ui.INK);
             String when = s.lastSeen == 0 ? "сейчас не слышен" : ago(System.currentTimeMillis() - s.lastSeen);
-            b.setText(String.format(Locale.US, "%s · ", s.type()) + width(s.bw)
+            k.setText(s.type());
+            String mod = s.kind == null ? "ещё не проверен" : s.kind == Analyzer.Kind.SILENT ? "при проверке молчал, тип по частоте"
+                : "Модуляция: " + s.mod + "\nКодировка: " + s.code;
+            b.setText("Диапазон: " + Band.range(s.freq) + "\n" + mod + "\nШирина " + width(s.bw)
                 + (s.lastSeen == 0 ? "" : String.format(Locale.US, " · +%.0f дБ над шумом", s.snr)) + " · " + when);
             return c;
         }
@@ -162,12 +181,24 @@ public final class MainActivity extends Activity implements Engine.Listener {
 
     private void refresh() {
         rows = store.snapshot();
-        adapter.notifyDataSetChanged();
+        boolean base = store.hasBaseline();
         int fresh = 0;
-        for (Signal s : rows) if (!s.known && !s.spur) fresh++;
-        summary.setText(rows.isEmpty() ? "Сигналов пока нет"
+        items.clear();
+        String open = "";
+        int at = 0, n = 0;
+        for (Signal s : rows) {
+            boolean isNew = base && !s.known && !s.spur;
+            if (isNew) fresh++;
+            String g = isNew ? "НОВЫЕ: не было в фоне" : s.group().title;
+            if (!g.equals(open)) { open = g; at = items.size(); n = 0; items.add(g); }
+            n++;
+            items.set(at, g + " (" + n + ")");
+            items.add(s);
+        }
+        adapter.notifyDataSetChanged();
+        summary.setText(doneText + (rows.isEmpty() ? "Сигналов пока нет"
             : store.hasBaseline() ? "Сигналов: " + rows.size() + ", новых: " + fresh
-            : "Сигналов: " + rows.size() + ". Фон ещё не запомнен");
+            : "Сигналов: " + rows.size() + ". Фон ещё не запомнен"));
     }
 
     private void bandLabels() {
@@ -190,6 +221,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
         bandButton.setText(b.name);
         overview.reset();
         bandLabels();
+        doneText = "";
+        refresh();
         sweeps = 0;
         if (engine != null) engine.scan(b);
     }
@@ -315,6 +348,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
         Ui.add(c, head, 0, 0);
         kind = Ui.text(this, "", 14, Ui.MUTED);
         Ui.add(c, kind, 0, 6);
+        now = Ui.text(this, "", 15, Ui.ACCENT);
+        Ui.add(c, now, 0, 6);
         zoom = new GraphView(this, true);
         zoom.onTap(x -> shift((x - 0.5) * 512 * Engine.FS / Engine.N));
         Ui.add(c, zoom, 190, 8);
@@ -328,19 +363,22 @@ public final class MainActivity extends Activity implements Engine.Listener {
         Ui.add(c, levelBar, 14, 2);
         levelHint = Ui.text(this, "", 13, Ui.WARN);
         Ui.add(c, levelHint, 0, 2);
-        String[] modes = {"Узкая FM", "Широкая FM", "AM"}, sounds = {"Без звука", "Слушать", "Близость"};
+        String[] modes = {"Авто", "Узкая FM", "Шир. FM", "AM"}, sounds = {"Без звука", "Слушать", "Близость"};
         final Demod.Mode[] mv = {Demod.Mode.NFM, Demod.Mode.WFM, Demod.Mode.AM};
         for (int i = 0; i < 3; i++) {
             final int k = i;
-            modeButtons[i] = Ui.button(this, modes[i], v -> { mode = mv[k]; retune(); });
             soundButtons[i] = Ui.button(this, sounds[i], v -> setSound(k));
         }
-        Ui.add(c, Ui.row(this, modeButtons[0], modeButtons[1], modeButtons[2]), 0, 8);
+        for (int i = 0; i < 4; i++) {
+            final int k = i;
+            modeButtons[i] = Ui.button(this, modes[i], v -> { auto = k == 0; if (k > 0) mode = mv[k - 1]; retune(); });
+        }
+        Ui.add(c, Ui.row(this, modeButtons[0], modeButtons[1], modeButtons[2], modeButtons[3]), 0, 8);
         Ui.add(c, Ui.row(this, soundButtons[0], soundButtons[1], soundButtons[2]), 0, 8);
         slider(c, 91, 0, v -> v == 0 ? "Шумодав выключен" : "Шумодав: " + (v - 91) + " дБ", v -> sound.squelch = v == 0 ? -200 : v - 91);
         testButton = Ui.button(this, "Слышит ли он комнату?", v -> askTest());
         Ui.add(c, testButton, 0, 8);
-        Ui.add(c, Ui.text(this, "Расшифровка", 15, Ui.INK), 0, 14);
+        Ui.add(c, Ui.text(this, "Расшифровка и раскадровка", 15, Ui.INK), 0, 14);
         log = Ui.text(this, "", 14, Ui.MUTED);
         log.setTextIsSelectable(true);
         Ui.add(c, log, 0, 4);
@@ -357,13 +395,20 @@ public final class MainActivity extends Activity implements Engine.Listener {
         for (int i = 0; i < 3; i++) Ui.select(soundButtons[i], i == k);
     }
 
+    private void openSignal(Signal s) {
+        open(s.freq, s.bw);
+        if (engine != null && connected) kind.setText(s.type() + "\nДиапазон: " + Band.range(s.freq) + " · ширина " + width(s.bw));
+    }
+
     private void open(double hz, double bw) {
         if (engine == null || !connected) { toast("Сначала подключите донгл"); return; }
         freq = hz;
+        width = bw;
+        auto = true;
         mode = Band.suggestMode(hz, bw);
-        kind.setText("Вероятно: " + Band.guess(hz, bw) + " · " + width(bw));
+        kind.setText("Вероятно: " + Band.guess(hz, bw) + "\nДиапазон: " + Band.range(hz));
         logText.setLength(0);
-        log.setText("Жду данные. Распознаются пульты и датчики, пейджеры POCSAG, субтоны CTCSS и факт работы DMR. Для них выбирайте «Узкая FM».");
+        log.setText("Жду данные. Как только пройдёт посылка, здесь появятся её тип, кодировка и содержимое по полям.");
         signalScreen.setVisibility(View.VISIBLE);
         scanScreen.setVisibility(View.GONE);
         retune();
@@ -378,8 +423,10 @@ public final class MainActivity extends Activity implements Engine.Listener {
         zoom.labels(mhz(freq - half), mhz(freq + half));
         best = -200;
         testButton.setText("Слышит ли он комнату?");
-        for (int i = 0; i < 3; i++) Ui.select(modeButtons[i], i == mode.ordinal());
-        if (engine != null) engine.tune(freq, mode);
+        for (int i = 0; i < 4; i++) Ui.select(modeButtons[i], i == (auto ? 0 : mode.ordinal() + 1));
+        now.setText("Определяю, что передаётся…");
+        if (engine == null) return;
+        if (auto) engine.tuneAuto(freq, width); else engine.tune(freq, mode);
     }
 
     private void closeSignal() {
@@ -436,6 +483,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         engine.settleMs = prefs.getInt("settle", 130);
         engine.scan(band);
         sweeps = 0;
+        doneText = "";
         connect.setText("Стоп");
         status.setText("Подключаюсь к драйверу…");
         new Thread(engine, "radio").start();
@@ -483,6 +531,32 @@ public final class MainActivity extends Activity implements Engine.Listener {
         });
     }
 
+    @Override public void checking(int i, int n, double f) {
+        runOnUiThread(() -> { if (connected) status.setText("Проверяю " + i + " из " + n + ": " + mhz(f) + " МГц"); });
+    }
+
+    @Override public void scanDone(String s) {
+        String time = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
+        runOnUiThread(() -> {
+            if (engine == null) return;
+            boolean first = doneText.isEmpty();
+            doneText = "Сканирование завершено в " + time + ", частоты проверены. Слежу дальше.\n";
+            refresh();
+            if (first && signalScreen.getVisibility() != View.VISIBLE)
+                new AlertDialog.Builder(this).setTitle("Сканирование завершено").setMessage(s).setPositiveButton("К списку", null).show();
+        });
+    }
+
+    @Override public void analysis(Analyzer.Result r, Demod.Mode m) {
+        runOnUiThread(() -> {
+            String[] names = {"узкая FM", "широкая FM", "AM"};
+            boolean idle = r.kind == Analyzer.Kind.SILENT;
+            now.setText(idle ? "Сейчас передачи нет, жду"
+                : "Модуляция: " + r.mod() + "\nКодировка: " + r.code() + "\nПриём: " + names[m.ordinal()]);
+            now.setTextColor(idle ? Ui.MUTED : Ui.ACCENT);
+        });
+    }
+
     @Override public void signals() {
         long now = System.currentTimeMillis();
         if (now - signalsAt < 500) return;
@@ -507,11 +581,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
         });
     }
 
-    @Override public void decoded(String t) {
-        String line = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()) + "  " + t + "\n\n";
+    @Override public void decoded(Frame t) {
+        String line = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()) + "  " + t.text() + "\n\n";
         runOnUiThread(() -> {
             logText.insert(0, line);
-            if (logText.length() > 8000) logText.setLength(8000);
+            if (logText.length() > 20000) logText.setLength(20000);
             log.setText(logText);
         });
     }

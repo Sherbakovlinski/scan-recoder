@@ -3,7 +3,7 @@ package app.radiopoisk.core;
 /** Пейджинговый протокол POCSAG на одной из скоростей, обе полярности. */
 public final class Pocsag {
     static final int SYNC = 0x7CD215D8, IDLE = 0x7A89C197;
-    private final PulseDecoder.Out out;
+    private final Frame.Out out;
     private final int baud;
     private double phase;
     private float sum, prev, avg;
@@ -13,7 +13,7 @@ public final class Pocsag {
     private int func;
     private final StringBuilder msg = new StringBuilder();
 
-    public Pocsag(int baud, PulseDecoder.Out out) { this.baud = baud; this.out = out; }
+    public Pocsag(int baud, Frame.Out out) { this.baud = baud; this.out = out; }
 
     public void feed(float[] x, int n) {
         double step = baud / (double) Demod.AUDIO;
@@ -81,7 +81,7 @@ public final class Pocsag {
 
     private void flush() {
         if (address < 0) return;
-        String m = msg.toString(), text;
+        String m = msg.toString(), text, type;
         msg.setLength(0);
         StringBuilder a = new StringBuilder();
         int bad = 0;
@@ -94,8 +94,8 @@ public final class Pocsag {
             else if (c == 10 || c == 13) a.append(' ');
             else if (c != 0 && c != 3 && c != 4) bad++;
         }
-        if (m.isEmpty()) text = "только вызов";
-        else if (a.length() >= 2 && bad * 10 <= a.length()) text = a.toString().trim();
+        if (m.isEmpty()) { text = ""; type = "вызов без сообщения"; }
+        else if (a.length() >= 2 && bad * 10 <= a.length()) { text = a.toString().trim(); type = "текст, 7-битный ASCII"; }
         else {
             StringBuilder d = new StringBuilder();
             for (int i = 0; i + 4 <= m.length(); i += 4) {
@@ -104,8 +104,15 @@ public final class Pocsag {
                 d.append(m.charAt(i) == '.' ? '?' : "0123456789*U -)(".charAt(c));
             }
             text = d.toString().trim();
+            type = "цифры, код BCD";
         }
-        out.text("POCSAG " + baud + ", адрес " + address + "/" + func + "\n" + text);
+        Frame f = new Frame("Пейджер POCSAG");
+        f.mod = "2-FSK, " + baud + " бод";
+        f.code = "NRZ, кодовые слова BCH(31,21) с исправлением ошибки";
+        f.type = type;
+        f.field("синхрослово", "7CD215D8").field("адрес пейджера", address).field("функция", func);
+        if (!text.isEmpty()) f.field("сообщение", text);
+        out.frame(f);
         address = -1;
     }
 }

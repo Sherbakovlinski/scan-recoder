@@ -63,8 +63,10 @@ public class SimTest {
         Random r = new Random(5);
         int[] sym = new int[144 * 40]; // непрерывный поток базовой станции, 30 мс = 144 символа
         for (int i = 0; i < sym.length; i++) sym[i] = new int[] {-3, -1, 1, 3}[r.nextInt(4)];
-        long sy = 0x755FD7DF75F7L;
+        long sy = 0xDFF57D75DF5DL; // пакеты данных базы
+        int st = slot(5, 3);
         for (int k = 0; k < 40; k += 2) for (int i = 0; i < 24; i++) sym[k * 144 + 60 + i] = (sy >>> (46 - 2 * i) & 3) == 1 ? 3 : -3;
+        for (int k = 0; k < 40; k += 2) for (int i = 0; i < 10; i++) sym[k * 144 + (i < 5 ? 55 + i : 79 + i)] = new int[] {1, 3, -1, -3}[st >> (18 - 2 * i) & 3];
         return (t, d) -> { // косинусный переход между символами
             double x = t * 4800.0 / FS; long i = (long) x; double f = x - i;
             double a = sym[(int) (i % sym.length)], b = sym[(int) ((i + 1) % sym.length)];
@@ -73,15 +75,71 @@ public class SimTest {
         };
     }
 
+    static int slot(int cc, int type) { // Голей (20,8), как в стандарте DMR
+        int info = cc << 4 | type, x = info << 11;
+        for (int i = 18; i >= 11; i--) if ((x >> i & 1) != 0) x ^= 0xC75 << (i - 11);
+        int w = info << 11 | x & 0x7FF;
+        return w << 1 | Integer.bitCount(w) & 1;
+    }
+    static int crc(byte[] b, int poly, int c) { for (byte v : b) { c ^= (v & 255) << 8; for (int k = 0; k < 8; k++) c = (c & 0x8000) != 0 ? (c << 1 ^ poly) & 0xFFFF : c << 1 & 0xFFFF; } return c; }
+    static String text(String t) { StringBuilder b = new StringBuilder(); for (char c : t.toCharArray()) b.append(bin(c, 8)); return b.append(bin(crc(t.getBytes(), 0x1021, 0xFFFF), 16)).toString(); }
+    static Mod nexus(int id, int temp, int hum) {
+        String b = bin(id, 8) + "1000" + bin(temp & 0xFFF, 12) + "1111" + bin(hum, 8);
+        long pulse = FS / 2000, len = 0;
+        List<Long> starts = new ArrayList<>();
+        for (int rep = 0; rep < 8; rep++) {
+            for (char c : b.toCharArray()) { starts.add(len); len += pulse + (c == '1' ? FS / 500 : FS / 1000); }
+            starts.add(len); len += pulse + FS / 250;
+        }
+        final long period = len + FS / 2;
+        final byte[] on = new byte[(int) len + 1];
+        for (long s : starts) for (int i = 0; i < pulse; i++) on[(int) s + i] = 1;
+        return (t, d) -> { long x = t % period; return x < on.length ? on[(int) x] : 0; };
+    }
+    static Mod aprs(String from, String to, String info) {
+        byte[] p = new byte[16 + info.length() + 2];
+        for (int i = 0; i < 6; i++) { p[i] = (byte) ((i < to.length() ? to.charAt(i) : ' ') << 1); p[7 + i] = (byte) ((i < from.length() ? from.charAt(i) : ' ') << 1); }
+        p[6] = (byte) 0x60; p[13] = (byte) 0x61; p[14] = 3; p[15] = (byte) 0xF0;
+        for (int i = 0; i < info.length(); i++) p[16 + i] = (byte) info.charAt(i);
+        int c = 0xFFFF, n = p.length - 2;
+        for (int i = 0; i < n; i++) { c ^= p[i] & 255; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? c >> 1 ^ 0x8408 : c >> 1; }
+        c ^= 0xFFFF; p[n] = (byte) c; p[n + 1] = (byte) (c >> 8);
+        StringBuilder raw = new StringBuilder();
+        for (int i = 0; i < 30; i++) raw.append("01111110");
+        int ones = 0;
+        for (byte v : p) for (int k = 0; k < 8; k++) { boolean one = (v >> k & 1) == 1; raw.append(one ? '1' : '0'); ones = one ? ones + 1 : 0; if (ones == 5) { raw.append('0'); ones = 0; } }
+        for (int i = 0; i < 4; i++) raw.append("01111110");
+        final int spb = FS / 1200, total = raw.length() * spb;
+        final float[] w = new float[total];
+        double ph = 0; boolean mark = true;
+        for (int i = 0; i < raw.length(); i++) { if (raw.charAt(i) == '0') mark = !mark; for (int k = 0; k < spb; k++) { ph += 2 * Math.PI * (mark ? 1200 : 2200) / FS; w[i * spb + k] = (float) Math.sin(ph); } }
+        return (t, d) -> { int x = (int) (t % (total + FS / 2)); if (x >= total) return 0; d[0] = 3000 * w[x]; return 1; };
+    }
+    static Mod stream(double baud, double dev, long seed) { // сглаженный случайный поток, как GMSK
+        Random r = new Random(seed); int[] b = new int[4096]; for (int i = 0; i < b.length; i++) b[i] = r.nextBoolean() ? 1 : -1;
+        return (t, d) -> { double x = t * baud / FS; long i = (long) x; double f = x - i, a = b[(int) (i % 4096)], c = b[(int) ((i + 1) % 4096)]; d[0] = dev * (a + (c - a) * (0.5 - 0.5 * Math.cos(Math.PI * f))); return 1; };
+    }
+    static double voice(long t) { return voice(t, 1); }
+    static double voice(long t, int low) { // грубое подобие речи: основной тон с гуляющей высотой и огибающей
+        double s = (t % (FS * 7L)) / (double) FS, p = 2 * Math.PI * (130 * s + 9 * Math.sin(2 * Math.PI * 0.7 * s)), v = 0;
+        for (int k = low; k < 16; k++) v += Math.sin(k * p + k * k) / k * (0.6 + 0.4 * Math.sin(2 * Math.PI * (1.3 + k * 0.21) * s));
+        return v * (0.4 + 0.35 * Math.sin(2 * Math.PI * 2.3 * s));
+    }
+
     static final Tx[] AIR = {
-        new Tx(100.0e6, 0.12, (t, d) -> { d[0] = 40e3 * (tone(t, 440) * 0.6 + tone(t, 1870) * 0.3 * tone(t, 1) + 0.4 * tone(t, 5300)); return 1; }),
-        new Tx(105.37e6, 0.25, (t, d) -> { if (!bugOn) return 0; d[0] = 25e3 * (0.3 * tone(t, 210) + (speaker ? 0.35 * tone(t, 1870) : 0)); return 1; }),
-        new Tx(446.05625e6, 0.05, (t, d) -> { d[0] = 1800 * tone(t, 700) * tone(t, 3) + 400 * tone(t, 88.5); return 1; }),
+        new Tx(100.0e6, 0.12, (t, d) -> { d[0] = 40e3 * (tone(t, 440) * 0.6 + tone(t, 1870) * 0.3 * tone(t, 1) + 0.4 * tone(t, 5300)) + 6000 * tone(t, 19000); return 1; }),
+        new Tx(105.37e6, 0.25, (t, d) -> { if (!bugOn) return 0; d[0] = 25e3 * (0.5 * voice(t) + (speaker ? 0.35 * tone(t, 1870) : 0)); return 1; }),
+        new Tx(446.05625e6, 0.05, (t, d) -> { d[0] = 1700 * voice(t, 3) + /* рации срезают голос ниже 300 Гц */ 400 * tone(t, 88.5); return 1; }),
         new Tx(433.92e6, 0.2, ev1527(0xA5C3F1)),
         new Tx(160.1e6, 0.1, nrz(pocsag(1234567, "TEST 123 HELLO"), 1200, 4500, FS / 5)),
         new Tx(450.5e6, 0.08, dmr()),
-        new Tx(868.3e6, 0.15, nrz("10".repeat(24) + bin(0x2DD4, 16) + bin(0xCAFE1234L, 32), 9600, 30e3, FS / 12)),
-        new Tx(125.5e6, 0.05, (t, d) -> 0.6 + 0.4 * tone(t, 600)),
+        new Tx(868.3e6, 0.15, nrz("10".repeat(24) + bin(0x2DD4, 16) + text("TEMP=21.5C") + "0011", 9600, 30e3, FS / 12)),
+        new Tx(125.5e6, 0.05, (t, d) -> 0.6 + 0.35 * voice(t)),
+        new Tx(434.42e6, 0.2, nexus(0x5A, -37, 64)),
+        new Tx(144.8e6, 0.08, aprs("UR5ABC", "APRS", ">Test paketa 73")),
+        new Tx(163.0e6, 0.08, stream(4800, 2400, 3)),
+        new Tx(165.0e6, 0.08, (t, d) -> 1),
+        new Tx(151.0e6, 0.08, (t, d) -> { double x = t % (FS * 3L) / (double) FS; int k = (int) (x / 0.2); if (k < 4 && x % 0.2 < 0.1) d[0] = 1500 * (tone(t, new int[] {697, 770, 852, 941}[k]) + tone(t, new int[] {1209, 1336, 1477, 1336}[k])); return 1; }),
     };
 
     static void serve(ServerSocket ss) throws Exception {
@@ -125,6 +183,7 @@ public class SimTest {
         }
     }
 
+    static volatile String done, seen = "";
     static int bad;
     static void check(boolean ok, String what) { System.out.println((ok ? "  OK   " : "  FAIL ") + what); if (!ok) bad++; }
     static final List<String> texts = Collections.synchronizedList(new ArrayList<>());
@@ -146,19 +205,27 @@ public class SimTest {
             public void signals() { }
             public void zoom(float[] d, double c, double s) { }
             public void level(float d, float o) { lvl = d; }
-            public void decoded(String t) { texts.add(t.replace('\n', ' ')); }
+            public void decoded(Frame t) { texts.add(t.text().replaceAll("\\s*\n\\s*", "; ")); }
             public void audio(float[] x, int n) { audio += n; }
             public void test(int p, ToneTest f) { if (f != null) result = f; }
             public void tone(boolean on) { speaker = on; }
+            public void checking(int i, int n, double f) { }
+            public void scanDone(String s) { done = s; }
+            public void analysis(Analyzer.Result r, Demod.Mode m) { seen = m + ": " + r.mod() + " / " + r.code(); }
         }, st, "127.0.0.1", ss.getLocalPort());
         Thread th = new Thread(e); th.start();
-        Band fm = new Band("t", 98, 108), all = new Band("t", 98, 108, 124, 127, 159, 162, 432, 452, 866, 870);
+        Band fm = new Band("t", 98, 108), all = new Band("t", 98, 108, 124, 127, 144, 146, 150, 152, 159, 166, 432, 452, 866, 870);
 
         long t0 = System.currentTimeMillis();
         sweep(e, all, 5); // редкие посылки попадают не в каждый проход
-        System.out.println("5 проходов по 38 МГц: " + (System.currentTimeMillis() - t0) + " мс");
-        for (Signal s : st.snapshot()) System.out.printf(Locale.US, "    %.4f МГц  %.1f кГц  snr %.0f  %s x%d%n", s.freq / 1e6, s.bw / 1e3, s.snr, s.type(), s.hits);
+        System.out.println("5 проходов по 47 МГц: " + (System.currentTimeMillis() - t0) + " мс");
+        for (Signal s : st.snapshot()) System.out.printf(Locale.US, "    %.4f МГц  %.1f кГц  snr %.0f  %s | %s | %s | %s x%d%n", s.freq / 1e6, s.bw / 1e3, s.snr, s.group(), s.type(), s.mod, s.code, s.hits);
         for (Tx x : AIR) if (x.f != 105.37e6) check(near(st, x.f, 15e3) != null, "найден " + x.f / 1e6);
+        System.out.println(done);
+        Object[][] want = {{100.0, Group.BROADCAST}, {446.05625, Group.VOICE}, {450.5, Group.VOICE}, {160.1, Group.DATA}, {125.5, Group.AIR},
+            {434.42, Group.REMOTE}, {433.92, Group.REMOTE}, {868.3, Group.REMOTE}, {163.0, Group.DATA}, {165.0, Group.UNKNOWN}, {144.8, null}, {151.0, null}};
+        for (Object[] w : want) { Signal s = near(st, (Double) w[0] * 1e6, 15e3); check(s != null && (w[1] == null ? s.group() == Group.VOICE || s.group() == Group.DATA || s.group() == Group.UNKNOWN : s.group() == w[1]), "группа " + w[0] + ": " + (s == null ? null : s.group())); }
+        check(done != null && done.contains("Рации"), "итог сканирования есть");
         check(near(st, 105.37e6, 60e3) == null, "выключенный жучок не найден");
         check(st.snapshot().size() == AIR.length - 1, "нет ложных сигналов: " + st.snapshot().size());
 
@@ -169,6 +236,7 @@ public class SimTest {
         sweep(e, fm, 2);
         Signal b = st.snapshot().get(0);
         check(!b.known && Math.abs(b.freq - 105.37e6) < 30e3, "новый жучок стоит первым: " + b.freq / 1e6 + ", ширина " + b.bw);
+        check(b.group() == Group.CHECK, "жучок в группе «Проверить»: " + b.group() + ", " + b.mod);
         check(st.snapshot().stream().filter(s -> !s.known).count() == 1, "новый сигнал ровно один");
 
         for (double f : new double[] {105.37e6, 100.0e6}) {
@@ -179,11 +247,17 @@ public class SimTest {
             check(result.confirmed == (f > 101e6), "тест микрофона на " + f / 1e6 + ": " + result.confirmed + ", " + result.diff + " дБ");
         }
         String r;
-        r = decode(e, 433.92e6, Demod.Mode.NFM, 3000); check(r.contains("HEX A5 C3 F1"), "пульт: " + r);
-        r = decode(e, 868.3e6, Demod.Mode.NFM, 1500); check(r.contains("CA FE 12 34") || r.contains("FSK"), "FSK: " + r);
-        r = decode(e, 160.1e6, Demod.Mode.NFM, 5000); check(r.contains("1234567/3") && r.contains("TEST 123 HELLO"), "пейджер: " + r);
+        r = decode(e, 433.92e6, Demod.Mode.NFM, 3000); check(r.contains("HEX: A5 C3 F1"), "пульт: " + r);
+        r = decode(e, 868.3e6, Demod.Mode.NFM, 1500); check(r.contains("текст: TEMP=21.5C") && r.contains("CRC-16/CCITT-FALSE, сошлась"), "FSK: " + r);
+        r = decode(e, 160.1e6, Demod.Mode.NFM, 5000); check(r.contains("адрес пейджера: 1234567") && r.contains("TEST 123 HELLO"), "пейджер: " + r);
         r = decode(e, 446.05625e6, Demod.Mode.NFM, 3000); check(r.contains("88.5"), "рация CTCSS: " + r);
-        r = decode(e, 450.5e6, Demod.Mode.NFM, 3000); check(r.contains("DMR"), "DMR: " + r);
+        r = decode(e, 450.5e6, Demod.Mode.NFM, 3000); check(r.contains("цветовой код: 5") && r.contains("CSBK"), "DMR: " + r);
+        r = decode(e, 434.42e6, Demod.Mode.NFM, 3000); check(r.contains("-3.7 °C") && r.contains("64 %"), "датчик погоды: " + r);
+        r = decode(e, 144.8e6, Demod.Mode.NFM, 4000); check(r.contains("UR5ABC") && r.contains("Test paketa 73"), "пакет: " + r);
+        r = decode(e, 151.0e6, Demod.Mode.NFM, 7000); check(r.contains("набрано: 1590"), "DTMF: " + r);
+        r = decode(e, 163.0e6, Demod.Mode.NFM, 2500); check(seen.contains("2-FSK, 4800") && r.contains("Цифровой поток"), "поток: " + seen + " " + r);
+        e.tuneAuto(125.5e6, 60e3); Thread.sleep(5000); check(seen.startsWith("AM"), "автовыбор: " + seen);
+        e.tuneAuto(100.0e6, 5e3); Thread.sleep(5000); check(seen.startsWith("WFM"), "автовыбор: " + seen);
         r = decode(e, 441.3e6, Demod.Mode.NFM, 4000); check(r.isEmpty(), "на пустой частоте тишина: " + r);
         audio = 0; r = decode(e, 125.5e6, Demod.Mode.AM, 3000); check(r.isEmpty() && audio > 85000, "AM: звук идёт, " + audio + " отсчётов; " + r);
         r = decode(e, 100.0e6, Demod.Mode.WFM, 3000); check(r.isEmpty(), "FM-радио без ложных посылок: " + r);
