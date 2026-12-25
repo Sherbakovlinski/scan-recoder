@@ -17,9 +17,10 @@ jobs:
         run: ./gradlew --no-daemon assembleDebug
       - uses: actions/upload-artifact@v4
         with: { name: radiopoisk-apk, path: app/build/outputs/apk/debug/app-debug.apk }
-      - name: Релиз
-        if: startsWith(github.ref, 'refs/tags/v')
-        env: { GH_TOKEN: '${{ github.token }}' }
+      - name: Готовый APK в ветку apk
+        if: github.ref == 'refs/heads/main'
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk radiopoisk.apk
-          gh release create "$GITHUB_REF_NAME" radiopoisk.apk --title "Радиопоиск ${GITHUB_REF_NAME#v}" --notes "Пробная версия. На реальном донгле ещё не проверена. Нужен драйвер SDR driver."
+          mkdir out && cp app/build/outputs/apk/debug/app-debug.apk out/radiopoisk.apk
+          cd out && git init -q -b apk && git add radiopoisk.apk
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "APK из ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" apk
