@@ -20,7 +20,12 @@ public final class Passport {
     public float snr, level;
     private double video;
 
-    public void video(double line) { video = line; }
+    private int miss;
+
+    /** Картинка меняется, поэтому отдельный пропуск признака ещё ничего не значит. */
+    public void video(double line) {
+        if (line > 0) { video = line; miss = 0; } else if (++miss >= 4) video = 0;
+    }
 
     public Passport(double freq) { this.freq = freq; }
 

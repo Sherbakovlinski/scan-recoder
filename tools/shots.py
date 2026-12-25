@@ -13,21 +13,41 @@ def shot(n):
     print('снимок', n, flush=True)
 
 def nodes():
-    adb('shell', 'uiautomator', 'dump', '/sdcard/u.xml')
-    x = adb('shell', 'cat', '/sdcard/u.xml')
-    return [(m[1], tuple(map(int, m[2:6]))) for m in re.finditer(r'<node[^>]*? text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x) for m in [[None, m[1], m[2], m[3], m[4], m[5]]]]
+    """Строки текста с экрана: [(текст, [(слово, рамка), …])]. uiautomator не годится: живой водопад не даёт ему дождаться покоя."""
+    open('now.png', 'wb').write(adb('exec-out', 'screencap', '-p', raw=True))
+    subprocess.run('convert now.png -colorspace Gray -negate -resize 150% now2.png', shell=True)
+    t = subprocess.run('tesseract now2.png - -l rus+eng --psm 11 tsv', shell=True, capture_output=True, text=True).stdout
+    lines = {}
+    for r in t.splitlines()[1:]:
+        c = r.split('\t')
+        if len(c) < 12 or not c[11].strip(): continue
+        b = [int(int(v) / 1.5) for v in c[6:10]]
+        lines.setdefault(tuple(c[1:5]), []).append((c[11], (b[0], b[1], b[0] + b[2], b[1] + b[3])))
+    return [(' '.join(w for w, _ in l), l) for l in lines.values()]
 
-def tap(text, wait=1.5, tries=12, last=False):
+def tap(text, wait=1.5, tries=5, last=False):
     for _ in range(tries):
-        hit = [b for t, b in nodes() if text.lower() in t.lower()]
+        hit = []
+        for full, words in nodes():
+            k = full.lower().find(text.lower())
+            if k < 0: continue
+            n, box = 0, []
+            for w, b in words:
+                if n < k + len(text) and n + len(w) > k: box.append(b)
+                n += len(w) + 1
+            hit.append((sum(b[0] + b[2] for b in box) // (2 * len(box)), sum(b[1] + b[3] for b in box) // (2 * len(box))))
         if hit:
-            b = hit[-1 if last else 0]
-            adb('shell', 'input', 'tap', str((b[0] + b[2]) // 2), str((b[1] + b[3]) // 2))
+            hit.sort(key=lambda p: p[1])
+            x, y = hit[-1 if last else 0]
+            adb('shell', 'input', 'tap', str(x), str(y))
             time.sleep(wait)
             return True
-        time.sleep(1.5)
-    print('НЕ НАЙДЕНО:', text, [t for t, _ in nodes() if t][:30], flush=True)
+        time.sleep(1)
+    print('НЕ НАЙДЕНО:', text, [t for t, _ in nodes()][:40], flush=True)
     return False
+
+def tab(i, wait=2): adb('shell', 'input', 'tap', str(int(1080 * (i + 0.5) / 6)), '1716'); time.sleep(wait)
+def back(): adb('shell', 'input', 'keyevent', '4'); time.sleep(1.2)
 
 def swipe(): adb('shell', 'input', 'swipe', '500', '1700', '500', '700', '400'); time.sleep(1)
 
@@ -40,31 +60,24 @@ print(adb('shell', 'cat /data/local/tmp/p.xml | run-as app.radiopoisk sh -c "cat
 adb('logcat', '-c')
 adb('shell', 'am', 'start', '-W', '-n', 'app.radiopoisk/.MainActivity'); time.sleep(3)
 shot('01_start')
-tap('Весь диапазон'); shot('02_bands'); tap('Свой диапазон', 1)
-ed = [b for t, b in nodes()]
-x = adb('shell', 'cat', '/sdcard/u.xml')
-f = re.findall(r'class="android.widget.EditText"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
-for box, v in zip(f[-2:], ('432', '452')):
-    b = list(map(int, box)); adb('shell', 'input', 'tap', str((b[0] + b[2]) // 2), str((b[1] + b[3]) // 2)); time.sleep(0.5); adb('shell', 'input', 'text', v)
-tap('Сканировать', 1); tap('Старт'); tap('Подключить', 6); shot('03_scanning')
-for _ in range(25):
-    if any('Сканирование завершено' in t for t, _ in nodes()): break
+tap('Весь диапазон'); shot('02_bands'); swipe(); tap('Свой диапазон', 2); shot('02_custom')
+adb('shell', 'input', 'text', '432'); adb('shell', 'input', 'keyevent', '61'); time.sleep(0.7)  # Tab во второе поле
+adb('shell', 'input', 'text', '452'); time.sleep(0.7); shot('02_filled')
+tap('Сканировать', 2, last=True); shot('03_a'); tap('Старт', 2); shot('03_b'); tap('Подключить', 6, last=True); shot('03_scanning')
+for _ in range(20):
+    if any('завершено' in t for t, _ in nodes()): break
     time.sleep(4)
-shot('04_done'); tap('К списку'); shot('05_list'); swipe(); shot('06_list2')
-tap('433.9', 9); shot('07_receiver')
-swipe(); shot('08_receiver2')
-tap('Декодер', 5, last=True); shot('09_decoder'); tap('HEX'); shot('10_hex')
-tap('Анализ', 3, last=True); shot('11_params'); tap('Сигнал', 3, last=True); shot('12_signal'); tap('Статистика'); shot('13_stats')
-tap('Запись', 1, last=True); tap('Начать запись', 4); shot('14_record'); tap('Остановить', 3); shot('15_files')
-tap('iq_'); tap('Воспроизвести', 7); shot('16_replay')
-tap('Ещё', 1, last=True); shot('17_more'); tap('Настройки'); shot('18_settings')
+shot('04_done'); tap('списку'); shot('05_list'); swipe(); shot('06_list2')
+tap('433.9', 9); shot('07_receiver'); swipe(); shot('08_receiver2')
+tab(3, 5); shot('09_decoder'); tap('HEX'); shot('10_hex')
+tab(2, 3); shot('11_params'); tap('Сигнал', 3, last=False); shot('12_signal'); tap('Статистика'); shot('13_stats')
+tab(4); tap('Начать', 4); shot('14_record'); tap('Остановить', 3); shot('15_files')
+tap('cu8', 2, last=True); shot('15_menu'); tap('Воспроизвести', 7); shot('16_replay')
+tab(5); shot('17_more'); tap('Настройки'); shot('18_settings')
 for i in range(3): swipe(); shot(f'19_settings{i}')
-tap('Назад') or adb('shell', 'input', 'keyevent', '4'); time.sleep(1)
-adb('shell', 'input', 'keyevent', '4'); time.sleep(1)
-tap('Ещё', 1, last=True); tap('История'); shot('20_history'); tap('сигналов:'); shot('21_past')
-adb('shell', 'input', 'keyevent', '4'); adb('shell', 'input', 'keyevent', '4'); time.sleep(1)
-tap('О приложении'); shot('22_about'); adb('shell', 'input', 'keyevent', '4'); time.sleep(1)
-tap('Приёмник', 1.5); shot('23_radios'); tap('tinySA Ultra, до 800', 2); shot('24_radio_set'); tap('Сканер', 1, last=True); shot('25_tinysa')
+back(); tap('История'); shot('20_history'); tap('сигналов'); shot('21_past'); back(); back()
+tap('приложении'); shot('22_about'); back()
+tap('Приёмник', 2); shot('23_radios'); tap('800', 3); shot('24_radio_set'); tab(0); shot('25_tinysa')
 log = adb('logcat', '-d', '-v', 'brief', 'AndroidRuntime:E', '*:S')
 open(f'{OUT}/crash.txt', 'w').write(log)
 print('СБОИ:', log[-3000:])

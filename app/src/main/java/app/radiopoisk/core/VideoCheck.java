@@ -42,7 +42,9 @@ public final class VideoCheck {
         Analyzer.fft(re, im);
         for (double line : new double[] {15625, 15734.3}) {
             // Кварц камеры и донгла вместе расходятся не больше чем на сотню миллионных
-            if (peak(re, im, line, 6) > 40 && (peak(re, im, 2 * line, 10) > 12 || peak(re, im, 3 * line, 14) > 12)) return line;
+            double a = peak(re, im, line, 6), b = peak(re, im, 2 * line, 10), c = peak(re, im, 3 * line, 14);
+            // У шума каждая из трёх гармоник не выше 5–6, вместе они не поднимаются
+            if (a > 6 && b > 6 && c > 6 && a * b * c > 3000) return line;
         }
         return 0;
     }
